@@ -17,7 +17,7 @@ Windows App을 대체하는 네이티브 Mac RDP 클라이언트. Swift/AppKit/M
 
 - `vendor/FreeRDP`는 원본 그대로 둔다. 엔진 변경은 `patches/NNNN-*.patch`로 만들고 `scripts/build-freerdp.sh`로 빌드한다.
 - Homebrew 패키지 추가 설치, sudo 금지(cmake·ninja만 설치돼 있음). 의존성은 `scripts/build-deps.sh`가 소스에서 빌드한다.
-- git 저장소가 아니다. 커밋·`git init`은 사용자가 요청할 때만.
+- git 저장소다(2026-12-17부터, GitHub 비공개 `Naru-remote`, 릴리스 `v1.0.0`). 커밋·푸시·릴리스는 사용자가 요청할 때만. `build/winhost/winhost.env` 등 접속 정보는 절대 올리지 않는다(`.gitignore`가 막고 있다).
 - **실제 Windows 호스트**(`build/winhost/`)는 사용자가 실제로 쓰는 데스크톱이다. `build/winhost/README.md`의 규칙을 따른다:
   - 접속 정보는 `build/winhost/winhost.env`에서 읽고, 암호를 대화·보고·로그에 출력하지 않는다.
   - 한 번에 한 세션(`build/winhost/LOCK`). 하위 에이전트는 입력 금지·읽기 전용.
@@ -37,4 +37,4 @@ scripts/onscreen-checks.sh                    # 실제 화면 검증 일괄(잠�
 build/winhost/probe.sh <label> --seconds 3 -- /gfx:AVC444:on /multitransport:udp -clipboard   # 실제 호스트, 읽기 전용
 ```
 
-`build/`는 `.gitignore`에 들어 있지만 핸드오프 문서(`build/handoff`), 실제 호스트 도구(`build/winhost`), 테스트 하네스 소스(`build/*-tests`, `build/perf/harness`)가 그 안에 있다. 저장소로 만들 때는 이들을 먼저 밖으로 옮기거나 무시 목록에서 뺀다.
+`build/`는 대부분 무시되지만 핸드오프 문서(`build/handoff/*.md`), 실제 호스트 도구(`build/winhost`의 스크립트), 테스트 하네스 소스(`build/*-tests`, `build/perf`, `build/liveness`)는 `.gitignore`의 예외 규칙으로 저장소에 들어간다. 새 폴더를 추가하면 예외 규칙도 같이 넣는다. `vendor/`와 `Frameworks/FreeRDP.xcframework`는 저장소에 없고, 엔진 바이너리는 릴리스에 첨부돼 있다.
