@@ -1,0 +1,404 @@
+diff --git a/client/common/client_cliprdr_file.c b/client/common/client_cliprdr_file.c
+--- a/client/common/client_cliprdr_file.c	2026-12-17 08:45:06
++++ b/client/common/client_cliprdr_file.c	2026-12-17 08:45:54
+@@ -1873,7 +1873,7 @@
+ {
+ 	WINPR_ASSERT(file);
+ 
+-	char* dir = cliprdr_file_apple_new_download_dir();
++	char* dir = cliprdr_file_apple_new_download_dir(file);
+ 	if (!dir)
+ 		return FALSE;
+ 
+@@ -1909,7 +1909,8 @@
+ 	WLog_Print(file->log, WLOG_DEBUG, "offering %" PRIuz " server files (%" PRIu32 " entries)",
+ 	           top_level_count, offer->count);
+ 	taken = TRUE;
+-	rc = cliprdr_file_apple_offer(dir, (const char**)offer->paths, present, offer->count, top_level,
++	rc = cliprdr_file_apple_offer(file, dir, (const char**)offer->paths, present, offer->count,
++	                              top_level,
+ 	                              top_level_count, apple_download, apple_offer_free, offer,
+ 	                              mime_types, mime_count, fkt, userdata);
+ 	offer = nullptr;
+@@ -2313,7 +2314,7 @@
+ #if defined(WITH_CLIPRDR_FILE_APPLE)
+ 	/* A download uses the channel: fail it, then wait until the download queue is idle */
+ 	apple_cancel_downloads(file);
+-	cliprdr_file_apple_detach();
++	cliprdr_file_apple_detach(file);
+ #endif
+ 
+ 	HashTable_Clear(file->local_streams);
+@@ -2766,7 +2767,7 @@
+ 	{
+ 		/* An offer made after cliprdr_file_context_uninit() still refers to this context */
+ 		apple_cancel_downloads(file);
+-		cliprdr_file_apple_detach();
++		cliprdr_file_apple_detach(file);
+ 	}
+ 	free(file->apple_contents_data);
+ 	if (file->apple_contents_event)
+diff --git a/client/common/client_cliprdr_file_apple.h b/client/common/client_cliprdr_file_apple.h
+--- a/client/common/client_cliprdr_file_apple.h	2026-12-17 08:45:06
++++ b/client/common/client_cliprdr_file_apple.h	2026-12-17 08:45:54
+@@ -48,7 +48,9 @@
+ 	WINPR_ATTR_NODISCARD
+ 	char* cliprdr_file_apple_get_uri_list(size_t* size);
+ 
+-	/** Put the placeholders \b paths[top_level[]] on the general pasteboard as files. An
++	/** \b owner identifies the caller (its CliprdrFileContext): offers, download queue and
++	 *  download directory are kept per owner.
++	 *  Put the placeholders \b paths[top_level[]] on the general pasteboard as files. An
+ 	 *  application that pastes them (the Finder) announces its read with file coordination:
+ 	 *  \b download_fkt then fills the placeholder while the reader waits, without blocking
+ 	 *  the main thread. Entries with \b present set are watched for such a read.
+@@ -59,21 +61,24 @@
+ 	 *  \b offer_userdata is taken over in any case and freed with \b release_fkt, together
+ 	 *  with \b directory, once the offer was replaced and nobody reads from it. */
+ 	WINPR_ATTR_NODISCARD
+-	BOOL cliprdr_file_apple_offer(const char* directory, const char** paths, const BOOL* present,
++	BOOL cliprdr_file_apple_offer(void* owner, const char* directory, const char** paths,
++	                              const BOOL* present,
+ 	                              size_t count, const size_t* top_level, size_t top_level_count,
+ 	                              cliprdr_file_apple_download_fkt download_fkt,
+ 	                              cliprdr_file_apple_release_fkt release_fkt, void* offer_userdata,
+ 	                              const char** mime_types, size_t mime_count,
+ 	                              cliprdr_file_context_data_fkt data_fkt, void* data_userdata);
+ 
+-	/** \return a new, empty directory for the files of one offer, or nullptr.
++	/** \return a new, empty directory for the files of one offer of \b owner, or nullptr.
+ 	 *  Free with free(). */
+ 	WINPR_ATTR_NODISCARD
+-	char* cliprdr_file_apple_new_download_dir(void);
++	char* cliprdr_file_apple_new_download_dir(void* owner);
+ 
+-	/** Stop answering for offered items, wait for a running download to return and remove
+-	 *  all downloaded files. Must not be called on the download queue. */
+-	void cliprdr_file_apple_detach(void);
++	/** Stop answering for the items \b owner offered, wait for its running download to
++	 *  return and remove its downloaded files. Offers, downloads and files of other owners
++	 *  (several sessions in one process) are not touched. Must not be called on the
++	 *  owner's download queue. */
++	void cliprdr_file_apple_detach(void* owner);
+ 
+ #ifdef __cplusplus
+ }
+diff --git a/client/common/client_cliprdr_file_apple.m b/client/common/client_cliprdr_file_apple.m
+--- a/client/common/client_cliprdr_file_apple.m	2026-12-17 08:45:06
++++ b/client/common/client_cliprdr_file_apple.m	2026-12-17 08:45:54
+@@ -64,26 +64,63 @@
+ 	}
+ }
+ 
+-/* The offers are replaced on the main thread and detached on the channel thread */
++/* Several clipboard file contexts (sessions) can live in one process. Everything below is
++ * kept per owner (the CliprdrFileContext): a session that goes away stops answering for its
++ * own offers only, waits for its own downloads only and removes its own files only. The
++ * general pasteboard itself is shared: the last offer written is the one applications see.
++ * The offers are replaced on the main thread and detached on the channel thread. */
+ static os_unfair_lock s_lock = OS_UNFAIR_LOCK_INIT;
+-static cliprdr_file_context_data_fkt s_data_fkt = NULL;
+-static void *s_data_userdata = NULL;
+-static NSUInteger s_generation = 0;
+-static unsigned s_download_serial = 0;
+ 
+-/* All file presenters share this serial queue: one download at a time, off the main thread */
+-static NSOperationQueue *download_queue(void)
++@class CliprdrFileOffer;
++@class CliprdrDataProvider;
++
++@interface CliprdrFileOwner : NSObject
++@property(nonatomic) unsigned serial;
++@property(nonatomic) unsigned downloadSerial;
++@property(nonatomic) cliprdr_file_context_data_fkt dataFkt; /* s_lock */
++@property(nonatomic) void *dataUserdata;                     /* s_lock */
++@property(nonatomic) NSUInteger generation;                  /* s_lock */
++@property(nonatomic, strong) CliprdrFileOffer *offer;        /* s_lock */
++@property(nonatomic, strong) CliprdrFileOffer *previousOffer; /* s_lock */
++@property(nonatomic, strong) CliprdrDataProvider *provider;  /* s_lock */
++/* The file presenters of this owner share this serial queue: one download at a time, off
++ * the main thread */
++@property(nonatomic, strong) NSOperationQueue *queue;
++@end
++
++@implementation CliprdrFileOwner
++@end
++
++static NSMutableDictionary<NSValue *, CliprdrFileOwner *> *s_owners = nil; /* s_lock */
++static unsigned s_owner_serial = 0;                                         /* s_lock */
++
++/* s_lock held */
++static CliprdrFileOwner *owner_locked(void *key, BOOL create)
+ {
+-	static NSOperationQueue *queue = nil;
+-	static dispatch_once_t once;
+-	dispatch_once(&once, ^{
+-		queue = [NSOperationQueue new];
+-		queue.maxConcurrentOperationCount = 1;
+-		queue.name = @"com.freerdp.client.cliprdr.file";
+-	});
+-	return queue;
++	if (!s_owners)
++		s_owners = [NSMutableDictionary dictionary];
++	NSValue *k = [NSValue valueWithPointer:key];
++	CliprdrFileOwner *o = s_owners[k];
++	if (!o && create)
++	{
++		o = [CliprdrFileOwner new];
++		o.serial = s_owner_serial++;
++		o.queue = [NSOperationQueue new];
++		o.queue.maxConcurrentOperationCount = 1;
++		o.queue.name = [NSString stringWithFormat:@"com.freerdp.client.cliprdr.file.%u", o.serial];
++		s_owners[k] = o;
++	}
++	return o;
+ }
+ 
++static CliprdrFileOwner *get_owner(void *key, BOOL create)
++{
++	os_unfair_lock_lock(&s_lock);
++	CliprdrFileOwner *o = owner_locked(key, create);
++	os_unfair_lock_unlock(&s_lock);
++	return o;
++}
++
+ /* Remove downloaded files as a coordinated writer: it waits for an application that still
+  * reads them, e.g. the Finder copying a file that was just downloaded. */
+ static void remove_path(NSString *path)
+@@ -110,12 +147,10 @@
+ @property(nonatomic) void *userdata;
+ @property(nonatomic, copy) NSString *directory;
+ @property(nonatomic, strong) NSMutableArray *presenters;
++@property(nonatomic, strong) NSOperationQueue *queue; /* the owner's download queue */
+ - (void)invalidate;
+ @end
+ 
+-static CliprdrFileOffer *s_offer = nil;
+-static CliprdrFileOffer *s_previous_offer = nil;
+-
+ @implementation CliprdrFileOffer
+ 
+ /* Stop watching the placeholders. Not on the download queue: it delivers their messages. */
+@@ -158,6 +193,7 @@
+ @property(nonatomic, weak) CliprdrFileOffer *offer;
+ @property(nonatomic) size_t index;
+ @property(nonatomic, strong) NSURL *url;
++@property(nonatomic, strong) NSOperationQueue *queue;
+ @end
+ 
+ @implementation CliprdrFilePresenter
+@@ -169,7 +205,7 @@
+ 
+ - (NSOperationQueue *)presentedItemOperationQueue
+ {
+-	return download_queue();
++	return self.queue;
+ }
+ 
+ - (void)relinquishPresentedItemToReader:(void (^)(void (^_Nullable reacquirer)(void)))reader
+@@ -191,27 +227,34 @@
+ /* Provides the other formats of a server copy (e.g. its text) when they are pasted */
+ @interface CliprdrDataProvider : NSObject <NSPasteboardItemDataProvider>
+ @property(nonatomic) NSUInteger generation;
++@property(nonatomic, weak) CliprdrFileOwner *owner;
+ /* pasteboard type -> MIME type the data is requested with */
+ @property(nonatomic, strong) NSDictionary<NSPasteboardType, NSString *> *mimeTypes;
+ @end
+ 
+-static CliprdrDataProvider *s_provider = nil;
+-
+ @implementation CliprdrDataProvider
+ 
+ - (void)pasteboard:(NSPasteboard *)pasteboard
+                   item:(NSPasteboardItem *)item
+     provideDataForType:(NSPasteboardType)type
+ {
+-	if (self.generation != s_generation)
++	CliprdrFileOwner *owner = self.owner;
++	if (!owner)
+ 		return;
++	os_unfair_lock_lock(&s_lock);
++	const BOOL current = (self.generation == owner.generation);
++	cliprdr_file_context_data_fkt fkt = owner.dataFkt;
++	void *userdata = owner.dataUserdata;
++	os_unfair_lock_unlock(&s_lock);
++	if (!current)
++		return;
+ 
+ 	NSString *mime = self.mimeTypes[type];
+-	if (!mime || !s_data_fkt)
++	if (!mime || !fkt)
+ 		return;
+ 
+ 	size_t size = 0;
+-	const void *data = s_data_fkt(s_data_userdata, [mime UTF8String], &size);
++	const void *data = fkt(userdata, [mime UTF8String], &size);
+ 	if (!data)
+ 		return;
+ 
+@@ -268,7 +311,8 @@
+ 	return str ? [NSURL fileURLWithPath:str] : nil;
+ }
+ 
+-BOOL cliprdr_file_apple_offer(const char *directory, const char **paths, const BOOL *present,
++BOOL cliprdr_file_apple_offer(void *owner_key, const char *directory, const char **paths,
++                              const BOOL *present,
+                               size_t count, const size_t *top_level, size_t top_level_count,
+                               cliprdr_file_apple_download_fkt download_fkt,
+                               cliprdr_file_apple_release_fkt release_fkt, void *offer_userdata,
+@@ -279,9 +323,11 @@
+ 	{
+ 		@autoreleasepool
+ 		{
++			CliprdrFileOwner *owner = get_owner(owner_key, TRUE);
+ 			/* From here on the offer frees offer_userdata and the directory, also when
+ 			 * this function fails */
+ 			CliprdrFileOffer *offer = [CliprdrFileOffer new];
++			offer.queue = owner.queue;
+ 			offer.downloadFkt = download_fkt;
+ 			offer.releaseFkt = release_fkt;
+ 			offer.userdata = offer_userdata;
+@@ -297,6 +343,7 @@
+ 
+ 				CliprdrFilePresenter *presenter = [CliprdrFilePresenter new];
+ 				presenter.offer = offer;
++				presenter.queue = owner.queue;
+ 				presenter.index = i;
+ 				presenter.url = path_url(paths[i]);
+ 				if (!presenter.url)
+@@ -324,6 +371,7 @@
+ 				{
+ 					/* NSPasteboardItem does not keep its data provider alive */
+ 					provider = [CliprdrDataProvider new];
++					provider.owner = owner;
+ 					provider.mimeTypes = mimeTypes;
+ 					if (![item setDataProvider:provider forTypes:[mimeTypes allKeys]])
+ 						return FALSE;
+@@ -340,13 +388,14 @@
+ 
+ 			/* Keep the previous offer, Finder might still be copying from it */
+ 			os_unfair_lock_lock(&s_lock);
+-			CliprdrFileOffer *oldest = s_previous_offer;
+-			s_previous_offer = s_offer;
+-			s_offer = offer;
+-			s_data_fkt = data_fkt;
+-			s_data_userdata = data_userdata;
+-			provider.generation = ++s_generation;
+-			s_provider = provider;
++			CliprdrFileOffer *oldest = owner.previousOffer;
++			owner.previousOffer = owner.offer;
++			owner.offer = offer;
++			owner.dataFkt = data_fkt;
++			owner.dataUserdata = data_userdata;
++			owner.generation++;
++			provider.generation = owner.generation;
++			owner.provider = provider;
+ 			os_unfair_lock_unlock(&s_lock);
+ 			oldest = nil; /* released without the lock */
+ 			return TRUE;
+@@ -367,6 +416,13 @@
+ 	return [NSTemporaryDirectory() stringByAppendingPathComponent:name];
+ }
+ 
++/* One subdirectory per owner below the process' root */
++static NSString *owner_root(CliprdrFileOwner *owner)
++{
++	return [download_root()
++	    stringByAppendingPathComponent:[NSString stringWithFormat:@"s%u", owner.serial]];
++}
++
+ /* A process that crashed or was killed could not remove its downloads */
+ static void remove_stale_downloads(void)
+ {
+@@ -388,7 +444,7 @@
+ 	}
+ }
+ 
+-char *cliprdr_file_apple_new_download_dir(void)
++char *cliprdr_file_apple_new_download_dir(void *owner_key)
+ {
+ 	@autoreleasepool
+ 	{
+@@ -400,9 +456,13 @@
+ 		});
+ 
+ 		NSFileManager *fm = [NSFileManager defaultManager];
+-		NSString *root = download_root();
++		CliprdrFileOwner *owner = get_owner(owner_key, TRUE);
++		NSString *root = owner_root(owner);
+ 
+-		NSString *name = [NSString stringWithFormat:@"%u", s_download_serial++];
++		os_unfair_lock_lock(&s_lock);
++		const unsigned serial = owner.downloadSerial++;
++		os_unfair_lock_unlock(&s_lock);
++		NSString *name = [NSString stringWithFormat:@"%u", serial];
+ 		NSString *dir = [root stringByAppendingPathComponent:name];
+ 		NSDictionary *attributes = @{NSFilePosixPermissions: @0700};
+ 		if (![fm createDirectoryAtPath:dir
+@@ -414,32 +474,38 @@
+ 	}
+ }
+ 
+-void cliprdr_file_apple_detach(void)
++void cliprdr_file_apple_detach(void *owner_key)
+ {
+ 	@autoreleasepool
+ 	{
+ 		os_unfair_lock_lock(&s_lock);
+-		CliprdrFileOffer *offer = s_offer;
+-		CliprdrFileOffer *previous = s_previous_offer;
+-		s_offer = nil;
+-		s_previous_offer = nil;
+-		s_data_fkt = NULL;
+-		s_data_userdata = NULL;
+-		s_generation++;
+-		s_provider = nil;
++		CliprdrFileOwner *owner = owner_locked(owner_key, FALSE);
++		CliprdrFileOffer *offer = owner.offer;
++		CliprdrFileOffer *previous = owner.previousOffer;
++		owner.offer = nil;
++		owner.previousOffer = nil;
++		owner.dataFkt = NULL;
++		owner.dataUserdata = NULL;
++		owner.generation++;
++		owner.provider = nil;
++		if (owner)
++			[s_owners removeObjectForKey:[NSValue valueWithPointer:owner_key]];
+ 		os_unfair_lock_unlock(&s_lock);
++		if (!owner)
++			return; /* this context never offered anything: nothing of others is touched */
+ 
+ 		[offer invalidate];
+ 		[previous invalidate];
+ 		offer = nil;
+ 		previous = nil;
+ 
+-		/* The caller cancelled its downloads: wait until the last one returned, it uses
+-		 * the caller's context. Later messages find no offer any more. */
+-		[download_queue() waitUntilAllOperationsAreFinished];
++		/* The caller cancelled its downloads: wait until its last one returned, it uses the
++		 * caller's context. Later messages find no offer any more. Downloads of other
++		 * owners run on their own queues and are not waited for. */
++		[owner.queue waitUntilAllOperationsAreFinished];
+ 
+ 		/* Not as a coordinated writer: that would wait for an application that still
+ 		 * copies a downloaded file, for as long as its copy takes */
+-		[[NSFileManager defaultManager] removeItemAtPath:download_root() error:nil];
++		[[NSFileManager defaultManager] removeItemAtPath:owner_root(owner) error:nil];
+ 	}
+ }
+diff --git a/include/freerdp/client/client_cliprdr_file.h b/include/freerdp/client/client_cliprdr_file.h
+--- a/include/freerdp/client/client_cliprdr_file.h	2026-12-17 08:46:27
++++ b/include/freerdp/client/client_cliprdr_file.h	2026-12-17 08:46:27
+@@ -25,6 +25,11 @@
+ 
+ #include <freerdp/client/cliprdr.h>
+ 
++/** Defined when the macOS pasteboard part keeps its offers, download queue and download
++ *  directory per CliprdrFileContext, so several contexts (sessions) in one process do not
++ *  remove each other's file offers. */
++#define FREERDP_CLIPRDR_FILE_APPLE_PER_CONTEXT 1
++
+ #ifdef __cplusplus
+ extern "C"
+ {

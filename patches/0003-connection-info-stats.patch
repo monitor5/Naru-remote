@@ -1,0 +1,242 @@
+Naru: connection info for the stats HUD (FREERDP_HAVE_CONNECTION_INFO).
+Adds read-only accessors for the negotiated TLS version, gateway kind, RDP-UDP version
+and multitransport tunnel byte counters. Base: FreeRDP 3.34.2. Naru-Scope: engine
+
+diff --git a/include/freerdp/freerdp.h b/include/freerdp/freerdp.h
+index 49468c8..4663ea2 100644
+--- a/include/freerdp/freerdp.h
++++ b/include/freerdp/freerdp.h
+@@ -879,6 +879,32 @@ owned by rdpRdp */
+ 	WINPR_ATTR_NODISCARD
+ 	FREERDP_API ULONG freerdp_get_transport_sent(const rdpContext* context, BOOL resetCount);
+ 
++/** Defined when freerdp_get_tls_version(), freerdp_get_gateway_transport(),
++ *  freerdp_multitransport_get_udp_version() and freerdp_multitransport_get_bytes() exist
++ *  (Naru patch 0003-connection-info, not upstream). */
++#define FREERDP_HAVE_CONNECTION_INFO 1
++
++	/** @brief The TLS protocol version of the main connection, as OpenSSL names it
++	 *  ("TLSv1.3", "TLSv1.2", ...). With a gateway this is the TLS session with the RDP
++	 *  server inside the tunnel.
++	 *
++	 *  Call it on the thread that runs freerdp_check_event_handles(): a reconnect replaces
++	 *  the transport there.
++	 *
++	 *  @return A static string, or \b nullptr without TLS (RDP security, not connected)
++	 */
++	WINPR_ATTR_NODISCARD
++	FREERDP_API const char* freerdp_get_tls_version(rdpContext* context);
++
++	/** @brief The RD Gateway transport the main connection uses.
++	 *
++	 *  Call it on the thread that runs freerdp_check_event_handles().
++	 *
++	 *  @return "WebSocket", "HTTP" or "RPC", or \b nullptr without a gateway
++	 */
++	WINPR_ATTR_NODISCARD
++	FREERDP_API const char* freerdp_get_gateway_transport(rdpContext* context);
++
+ 	WINPR_ATTR_NODISCARD
+ 	FREERDP_API BOOL freerdp_nla_impersonate(rdpContext* context);
+ 
+diff --git a/include/freerdp/multitransport.h b/include/freerdp/multitransport.h
+index f553334..c6c9811 100644
+--- a/include/freerdp/multitransport.h
++++ b/include/freerdp/multitransport.h
+@@ -93,6 +93,27 @@ extern "C"
+ 	FREERDP_API BOOL freerdp_multitransport_send_dvc(rdpContext* context, UINT32 tunnelType,
+ 	                                                 const BYTE* data, size_t length);
+ 
++	/** @brief The RDP-UDP protocol version of a ready tunnel. Thread safe.
++	 *
++	 *  @return The [MS-RDPEUDP] version the SYN+ACK confirmed: 0x0001, 0x0002, or 0x0101
++	 *  (RDPUDP_PROTOCOL_VERSION_3, the [MS-RDPEUDP2] packet format); 0 if the tunnel is not
++	 *  ready. (Naru patch 0003-connection-info, not upstream.)
++	 */
++	WINPR_ATTR_NODISCARD
++	FREERDP_API UINT16 freerdp_multitransport_get_udp_version(rdpContext* context,
++	                                                          UINT32 tunnelType);
++
++	/** @brief Dynamic virtual channel bytes that went over the tunnels, after the tunnel
++	 *  headers, since the context was created. Like the main connection's counters of
++	 *  freerdp_get_stats() they leave out the TLS and RDP-UDP overhead. Thread safe.
++	 *  (Naru patch 0003-connection-info, not upstream.)
++	 *
++	 *  @return \b FALSE if the context has no multitransport
++	 */
++	WINPR_ATTR_NODISCARD
++	FREERDP_API BOOL freerdp_multitransport_get_bytes(rdpContext* context, UINT64* inBytes,
++	                                                  UINT64* outBytes);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/libfreerdp/core/multitransport.c b/libfreerdp/core/multitransport.c
+index 251091c..db7d782 100644
+--- a/libfreerdp/core/multitransport.c
++++ b/libfreerdp/core/multitransport.c
+@@ -226,12 +226,23 @@ static void mt_event_free(void* obj)
+ 	free(ev);
+ }
+ 
++/* Adds to a counter of freerdp_multitransport_get_bytes(); WinPR has no 64 bit add. */
++static void multitransport_count_bytes(volatile LONGLONG* counter, size_t length)
++{
++	LONGLONG old = 0;
++	do
++	{
++		old = InterlockedCompareExchange64(counter, 0, 0);
++	} while (InterlockedCompareExchange64(counter, old + (LONGLONG)length, old) != old);
++}
++
+ /* Runs on the tunnel thread, once multitransport_direct has let it. */
+ WINPR_ATTR_NODISCARD
+ static BOOL multitransport_direct_data(void* custom, wStream* s)
+ {
+ 	rdpMultitransport* multi = custom;
+ 	WINPR_ASSERT(multi);
++	multitransport_count_bytes(&multi->tunnelInBytes, Stream_Length(s));
+ 	return multi->callbacks.TunnelDataReceived(multi->custom, TUNNELTYPE_UDPFECR, s);
+ }
+ 
+@@ -470,6 +481,7 @@ static BOOL multitransport_deliver_data(rdpMultitransport* multi, mt_event* ev)
+ 	rdpAutoDetect* autodetect = multi->rdp->autodetect;
+ 	if (autodetect && autodetect->bandwidthMeasureStarted)
+ 		autodetect->bandwidthMeasureByteCount += WINPR_ASSERTING_INT_CAST(UINT32, ev->length);
++	multitransport_count_bytes(&multi->tunnelInBytes, ev->length);
+ 
+ 	EnterCriticalSection(&multi->hooksLock);
+ 	if (!multi->callbacks.TunnelDataReceived || !ev->s)
+@@ -888,5 +900,33 @@ BOOL freerdp_multitransport_send_dvc(rdpContext* context, UINT32 tunnelType, con
+ 	if (rc && multitransport_is_server(multi))
+ 		rc = rdpemt_flush(multi->reliable);
+ 	LeaveCriticalSection(&multi->lock);
++	if (rc)
++		multitransport_count_bytes(&multi->tunnelOutBytes, length);
+ 	return rc;
+ }
++
++UINT16 freerdp_multitransport_get_udp_version(rdpContext* context, UINT32 tunnelType)
++{
++	rdpMultitransport* multi = multitransport_from_context(context);
++	if (!multi || (tunnelType != TUNNELTYPE_UDPFECR))
++		return 0;
++
++	UINT16 version = 0;
++	EnterCriticalSection(&multi->lock);
++	if (multi->reliable && (multi->reliableState == FREERDP_MULTITRANSPORT_TUNNEL_READY))
++		version = rdpemt_get_udp_version(multi->reliable);
++	LeaveCriticalSection(&multi->lock);
++	return version;
++}
++
++BOOL freerdp_multitransport_get_bytes(rdpContext* context, UINT64* inBytes, UINT64* outBytes)
++{
++	rdpMultitransport* multi = multitransport_from_context(context);
++	if (!multi)
++		return FALSE;
++	if (inBytes)
++		*inBytes = (UINT64)InterlockedCompareExchange64(&multi->tunnelInBytes, 0, 0);
++	if (outBytes)
++		*outBytes = (UINT64)InterlockedCompareExchange64(&multi->tunnelOutBytes, 0, 0);
++	return TRUE;
++}
+diff --git a/libfreerdp/core/multitransport_internal.h b/libfreerdp/core/multitransport_internal.h
+index e5c8111..629e8f4 100644
+--- a/libfreerdp/core/multitransport_internal.h
++++ b/libfreerdp/core/multitransport_internal.h
+@@ -110,6 +110,11 @@ struct rdp_multitransport
+ 	/* Main loop thread only: connection ended due to tunnel failure. */
+ 	BOOL endedConnection;
+ 
++	/* Dynamic channel bytes over the tunnel, see freerdp_multitransport_get_bytes().
++	 * Interlocked functions only. */
++	volatile LONGLONG tunnelInBytes;
++	volatile LONGLONG tunnelOutBytes;
++
+ 	/* Set by the tunnel thread if an event cannot be queued (e.g. due to queue limits or
+ 	 * memory failure), potentially including data already acked to the client.
+ 	 * Accessed via Interlocked functions. */
+diff --git a/libfreerdp/core/rdpemt.c b/libfreerdp/core/rdpemt.c
+index d0cf998..5376b6b 100644
+--- a/libfreerdp/core/rdpemt.c
++++ b/libfreerdp/core/rdpemt.c
+@@ -1746,6 +1746,12 @@ UINT32 rdpemt_get_request_id(const rdpEmt* emt)
+ 	return emt->requestId;
+ }
+ 
++UINT16 rdpemt_get_udp_version(const rdpEmt* emt)
++{
++	WINPR_ASSERT(emt);
++	return emt->udp ? rdpudp_get_version(emt->udp) : 0;
++}
++
+ UINT32 rdpemt_get_serial(const rdpEmt* emt)
+ {
+ 	WINPR_ASSERT(emt);
+diff --git a/libfreerdp/core/rdpemt.h b/libfreerdp/core/rdpemt.h
+index 9f22567..61fc582 100644
+--- a/libfreerdp/core/rdpemt.h
++++ b/libfreerdp/core/rdpemt.h
+@@ -153,6 +153,11 @@ FREERDP_LOCAL BOOL rdpemt_flush(rdpEmt* emt);
+ WINPR_ATTR_NODISCARD
+ FREERDP_LOCAL UINT32 rdpemt_get_request_id(const rdpEmt* emt);
+ 
++/** The RDP-UDP version the connection runs, 0 before the SYN+ACK. Call it once the tunnel
++ * reported RDPEMT_EVENT_READY: the version does not change after that. */
++WINPR_ATTR_NODISCARD
++FREERDP_LOCAL UINT16 rdpemt_get_udp_version(const rdpEmt* emt);
++
+ /** @return A unique identifier for this tunnel within the current process. */
+ WINPR_ATTR_NODISCARD
+ FREERDP_LOCAL UINT32 rdpemt_get_serial(const rdpEmt* emt);
+@@ -228,6 +233,12 @@ static inline UINT32 rdpemt_get_request_id(WINPR_ATTR_UNUSED const rdpEmt* emt)
+ 	return 0;
+ }
+ 
++WINPR_ATTR_NODISCARD
++static inline UINT16 rdpemt_get_udp_version(WINPR_ATTR_UNUSED const rdpEmt* emt)
++{
++	return 0;
++}
++
+ WINPR_ATTR_NODISCARD
+ static inline UINT32 rdpemt_get_serial(WINPR_ATTR_UNUSED const rdpEmt* emt)
+ {
+diff --git a/libfreerdp/core/transport.c b/libfreerdp/core/transport.c
+index 39a1172..8b0ce75 100644
+--- a/libfreerdp/core/transport.c
++++ b/libfreerdp/core/transport.c
+@@ -1993,6 +1993,32 @@ rdpTransport* freerdp_get_transport(rdpContext* context)
+ 	return context->rdp->transport;
+ }
+ 
++const char* freerdp_get_tls_version(rdpContext* context)
++{
++	if (!context || !context->rdp)
++		return nullptr;
++	const rdpTransport* transport = context->rdp->transport;
++	if (!transport || !transport->tls || !transport->tls->ssl)
++		return nullptr;
++	return SSL_get_version(transport->tls->ssl);
++}
++
++const char* freerdp_get_gateway_transport(rdpContext* context)
++{
++	if (!context || !context->rdp)
++		return nullptr;
++	const rdpTransport* transport = context->rdp->transport;
++	if (!transport || !transport->GatewayEnabled)
++		return nullptr;
++	if (transport->wst)
++		return "WebSocket";
++	if (transport->rdg)
++		return "HTTP";
++	if (transport->tsg)
++		return "RPC";
++	return nullptr;
++}
++
+ BOOL transport_set_nla(rdpTransport* transport, rdpNla* nla)
+ {
+ 	WINPR_ASSERT(transport);

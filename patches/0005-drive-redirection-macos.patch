@@ -1,0 +1,1376 @@
+Naru engine patch 0005: drive (folder) redirection fixes for macOS, plus the mac audio-output backend.
+
+Files: channels/drive/client/drive_file.c, drive_file.h, drive_main.c, channels/rdpsnd/client/mac/rdpsnd_mac.m,
+       channels/printer/client/cups/printer_cups.c,
+       channels/rdpdr/client/rdpdr_main.c, rdpdr_main.h
+Independent of 0001-0004 (no overlapping files). Description: patches/README.md.
+Tests: build/redir-tests/ (drive-server + drive_tests.py / special.py / hotplug.py / perf.py).
+
+diff --git a/channels/drive/client/drive_file.c b/channels/drive/client/drive_file.c
+index a84d91d..e709e79 100644
+--- a/channels/drive/client/drive_file.c
++++ b/channels/drive/client/drive_file.c
+@@ -45,6 +45,183 @@
+ 
+ #include "drive_file.h"
+ 
++#ifndef _WIN32
++#include <fcntl.h>
++#include <unistd.h>
++#include <sys/stat.h>
++#endif
++
++#if defined(__APPLE__)
++#include <dirent.h>
++#include <sys/stat.h>
++#include <sys/attr.h>
++#include <unistd.h>
++#include <CoreFoundation/CoreFoundation.h>
++#endif
++
++/* Attributes reported to the server. Symbolic links are followed (stat) and presented as the
++ * file or directory they point to; FILE_ATTRIBUTE_REPARSE_POINT would make Windows treat them as
++ * reparse points it cannot query (no FSCTL_GET_REPARSE_POINT support here). */
++static UINT32 drive_file_wire_attributes(UINT32 attr)
++{
++	attr &= ~(UINT32)FILE_ATTRIBUTE_REPARSE_POINT;
++	if (attr == 0)
++		attr = FILE_ATTRIBUTE_NORMAL;
++	return attr;
++}
++
++#if defined(__APPLE__)
++/* macOS stores most names decomposed (NFD: Finder, most Cocoa apps), Windows uses precomposed
++ * (NFC) names. Lookups on macOS volumes are normalisation-insensitive, but names reported to
++ * the server must be NFC (Windows shows NFD Hangul as separate jamo, and compares names
++ * literally), and name matching against readdir() results must ignore normalisation. */
++static void drive_file_nfc_inplace(WCHAR* name, size_t capacity)
++{
++	const size_t len = _wcsnlen(name, capacity);
++	if (len == 0)
++		return;
++	BOOL ascii = TRUE;
++	for (size_t i = 0; i < len; i++)
++	{
++		if (name[i] > 0x7F)
++		{
++			ascii = FALSE;
++			break;
++		}
++	}
++	if (ascii)
++		return;
++
++	CFMutableStringRef str = CFStringCreateMutable(kCFAllocatorDefault, 0);
++	if (!str)
++		return;
++	CFStringAppendCharacters(str, (const UniChar*)name, (CFIndex)len);
++	CFStringNormalize(str, kCFStringNormalizationFormC);
++	const CFIndex out = CFStringGetLength(str);
++	if ((out > 0) && ((size_t)out < capacity))
++	{
++		CFStringGetCharacters(str, CFRangeMake(0, out), (UniChar*)name);
++		name[out] = 0;
++	}
++	CFRelease(str);
++}
++
++static BOOL drive_file_names_equivalent(const char* a, const char* b)
++{
++	BOOL rc = FALSE;
++	CFStringRef sa = CFStringCreateWithCString(kCFAllocatorDefault, a, kCFStringEncodingUTF8);
++	CFStringRef sb = CFStringCreateWithCString(kCFAllocatorDefault, b, kCFStringEncodingUTF8);
++	if (sa && sb)
++		rc = CFStringCompare(sa, sb, kCFCompareCaseInsensitive | kCFCompareNonliteral) ==
++		     kCFCompareEqualTo;
++	if (sa)
++		CFRelease(sa);
++	if (sb)
++		CFRelease(sb);
++	return rc;
++}
++
++/* For an exact (wildcard free) search name that WinPR's byte-wise matcher did not find, look
++ * for a normalisation / case equivalent entry in the directory. Returns the on-disk name. */
++static char* drive_file_find_equivalent_name(const char* dir, const char* name)
++{
++	if (strpbrk(name, "*?<>\""))
++		return nullptr;
++
++	DIR* d = opendir(dir);
++	if (!d)
++		return nullptr;
++
++	char* found = nullptr;
++	struct dirent* ent = nullptr;
++	while ((ent = readdir(d)) != nullptr)
++	{
++		if (drive_file_names_equivalent(ent->d_name, name))
++		{
++			found = _strdup(ent->d_name);
++			break;
++		}
++	}
++	closedir(d);
++	return found;
++}
++
++/* Directories are removed like on NTFS: only when empty. Finder metadata that macOS may add
++ * behind the server's back (.DS_Store, AppleDouble "._*" files) does not count. */
++static BOOL drive_file_remove_directory(const WCHAR* path)
++{
++	char* dir = ConvertWCharToUtf8Alloc(path, nullptr);
++	if (!dir)
++		return FALSE;
++
++	BOOL rc = FALSE;
++	if (rmdir(dir) == 0)
++		rc = TRUE;
++	else if (errno == ENOTEMPTY)
++	{
++		DIR* d = opendir(dir);
++		BOOL onlyMeta = (d != nullptr);
++		struct dirent* ent = nullptr;
++		while (d && (ent = readdir(d)) != nullptr)
++		{
++			const char* n = ent->d_name;
++			if ((strcmp(n, ".") == 0) || (strcmp(n, "..") == 0))
++				continue;
++			if ((strcmp(n, ".DS_Store") != 0) && (strncmp(n, "._", 2) != 0))
++			{
++				onlyMeta = FALSE;
++				break;
++			}
++		}
++		if (d)
++			rewinddir(d);
++		while (onlyMeta && d && (ent = readdir(d)) != nullptr)
++		{
++			const char* n = ent->d_name;
++			if ((strcmp(n, ".") == 0) || (strcmp(n, "..") == 0))
++				continue;
++			char* p = nullptr;
++			size_t plen = 0;
++			winpr_asprintf(&p, &plen, "%s/%s", dir, n);
++			if (p)
++				(void)unlink(p);
++			free(p);
++		}
++		if (d)
++			closedir(d);
++		if (onlyMeta && (rmdir(dir) == 0))
++			rc = TRUE;
++		else
++			SetLastError(ERROR_DIR_NOT_EMPTY);
++	}
++	else if ((errno == EACCES) || (errno == EPERM))
++		SetLastError(ERROR_ACCESS_DENIED);
++	else
++		SetLastError(ERROR_FILE_NOT_FOUND);
++
++	free(dir);
++	return rc;
++}
++
++/* creation (birth) time; SetFileTime cannot set it on POSIX */
++static void drive_file_set_birthtime(const WCHAR* path, const FILETIME* ft)
++{
++	char* p = ConvertWCharToUtf8Alloc(path, nullptr);
++	if (!p)
++		return;
++	const UINT64 t = (((UINT64)ft->dwHighDateTime) << 32) | ft->dwLowDateTime;
++	const UINT64 epoch = 116444736000000000ull; /* 1601 -> 1970 in 100 ns */
++	if (t >= epoch)
++	{
++		struct attrlist al = { .bitmapcount = ATTR_BIT_MAP_COUNT, .commonattr = ATTR_CMN_CRTIME };
++		struct timespec ts = { .tv_sec = (time_t)((t - epoch) / 10000000ull),
++			                   .tv_nsec = (long)(((t - epoch) % 10000000ull) * 100ull) };
++		(void)setattrlist(p, &al, &ts, sizeof(ts), 0);
++	}
++	free(p);
++}
++#endif
++
+ #ifdef WITH_DEBUG_RDPDR
+ #define DEBUG_WSTR(msg, wstr)                                    \
+ 	do                                                           \
+@@ -103,7 +280,9 @@ static WCHAR* drive_file_combine_fullpath(const WCHAR* base_path, const WCHAR* p
+ 		goto fail;
+ 
+ 	{
+-		size_t base_path_length = _wcsnlen(base_path, MAX_PATH);
++		/* base_path is the client's own (NUL terminated) share path, which may be longer
++		 * than MAX_PATH */
++		size_t base_path_length = _wcslen(base_path);
+ 		if (base_path_length < 1)
+ 			goto fail;
+ 
+@@ -137,6 +316,8 @@ static WCHAR* drive_file_combine_fullpath(const WCHAR* base_path, const WCHAR* p
+ 			WLog_WARN(TAG, "[rdpdr] received invalid file path '%s' from server, aborting!",
+ 			          abuffer);
+ 			free(abuffer);
++			/* report a failure to the server (the last error would otherwise be stale) */
++			SetLastError(ERROR_ACCESS_DENIED);
+ 			goto fail;
+ 		}
+ 	}
+@@ -182,6 +363,7 @@ static BOOL drive_file_init(DRIVE_FILE* file)
+ 	UINT CreateDisposition = 0;
+ 	DWORD dwAttr = GetFileAttributesW(file->fullpath);
+ 
++	file->existed = (dwAttr != INVALID_FILE_ATTRIBUTES);
+ 	if (dwAttr != INVALID_FILE_ATTRIBUTES)
+ 	{
+ 		/* The file exists */
+@@ -254,7 +436,9 @@ static BOOL drive_file_init(DRIVE_FILE* file)
+ 
+ 			case FILE_OPEN_IF: /* If the file already exists, open it. If it does not, create the
+ 			                      given file. */
+-				CreateDisposition = OPEN_ALWAYS;
++				/* WinPR opens OPEN_ALWAYS read/write even for read-only access, which fails on
++				 * read-only files; an existing file is simply opened. */
++				CreateDisposition = file->existed ? OPEN_EXISTING : OPEN_ALWAYS;
+ 				break;
+ 
+ 			case FILE_OVERWRITE: /* If the file already exists, open it and overwrite it. If it does
+@@ -372,11 +556,35 @@ BOOL drive_file_free(DRIVE_FILE* file)
+ 	{
+ 		if (file->is_dir)
+ 		{
+-			if (!winpr_RemoveDirectory_RecursiveW(file->fullpath))
++			/* NTFS semantics: a directory is only deleted when it is empty (delete-on-close of
++			 * a non-empty directory must not remove its contents) */
++#if defined(__APPLE__)
++			if (!drive_file_remove_directory(file->fullpath))
+ 				goto fail;
++#else
++			if (!RemoveDirectoryW(file->fullpath))
++				goto fail;
++#endif
+ 		}
+ 		else if (!DeleteFileW(file->fullpath))
++		{
++#ifndef _WIN32
++			/* WinPR's DeleteFile does not set a last error; report it instead of a stale one */
++			switch (errno)
++			{
++				case ENOENT:
++					SetLastError(ERROR_FILE_NOT_FOUND);
++					break;
++				case EBUSY:
++					SetLastError(ERROR_SHARING_VIOLATION);
++					break;
++				default:
++					SetLastError(ERROR_ACCESS_DENIED);
++					break;
++			}
++#endif
+ 			goto fail;
++		}
+ 	}
+ 
+ 	rc = TRUE;
+@@ -486,7 +694,7 @@ static BOOL drive_file_query_from_handle_information(const DRIVE_FILE* file,
+ 			Stream_Write_UINT32(output, info->ftLastWriteTime.dwHighDateTime);  /* LastWriteTime */
+ 			Stream_Write_UINT32(output, info->ftLastWriteTime.dwLowDateTime);   /* ChangeTime */
+ 			Stream_Write_UINT32(output, info->ftLastWriteTime.dwHighDateTime);  /* ChangeTime */
+-			Stream_Write_UINT32(output, info->dwFileAttributes);                /* FileAttributes */
++			Stream_Write_UINT32(output, drive_file_wire_attributes(info->dwFileAttributes));                /* FileAttributes */
+ 			/* Reserved(4), MUST NOT be added! */
+ 			break;
+ 
+@@ -515,7 +723,7 @@ static BOOL drive_file_query_from_handle_information(const DRIVE_FILE* file,
+ 				return FALSE;
+ 
+ 			Stream_Write_UINT32(output, 8);                      /* Length */
+-			Stream_Write_UINT32(output, info->dwFileAttributes); /* FileAttributes */
++			Stream_Write_UINT32(output, drive_file_wire_attributes(info->dwFileAttributes)); /* FileAttributes */
+ 			Stream_Write_UINT32(output, 0);                      /* ReparseTag */
+ 			break;
+ 
+@@ -553,7 +761,7 @@ static BOOL drive_file_query_from_attributes(const DRIVE_FILE* file,
+ 			Stream_Write_UINT32(output, attrib->ftLastWriteTime.dwHighDateTime); /* LastWriteTime */
+ 			Stream_Write_UINT32(output, attrib->ftLastWriteTime.dwLowDateTime);  /* ChangeTime */
+ 			Stream_Write_UINT32(output, attrib->ftLastWriteTime.dwHighDateTime); /* ChangeTime */
+-			Stream_Write_UINT32(output, attrib->dwFileAttributes); /* FileAttributes */
++			Stream_Write_UINT32(output, drive_file_wire_attributes(attrib->dwFileAttributes)); /* FileAttributes */
+ 			/* Reserved(4), MUST NOT be added! */
+ 			break;
+ 
+@@ -582,7 +790,7 @@ static BOOL drive_file_query_from_attributes(const DRIVE_FILE* file,
+ 				return FALSE;
+ 
+ 			Stream_Write_UINT32(output, 8);                        /* Length */
+-			Stream_Write_UINT32(output, attrib->dwFileAttributes); /* FileAttributes */
++			Stream_Write_UINT32(output, drive_file_wire_attributes(attrib->dwFileAttributes)); /* FileAttributes */
+ 			Stream_Write_UINT32(output, 0);                        /* ReparseTag */
+ 			break;
+ 
+@@ -667,52 +875,48 @@ static BOOL drive_file_set_basic_information(DRIVE_FILE* file, UINT32 Length, wS
+ 	if (!PathFileExistsW(file->fullpath))
+ 		return FALSE;
+ 
+-	if (file->file_handle == INVALID_HANDLE_VALUE)
+-	{
+-		char fullpath[MAX_PATH] = WINPR_C_ARRAY_INIT;
+-		(void)ConvertWCharToUtf8(file->fullpath, fullpath, sizeof(fullpath) - 1);
+-
+-		WLog_ERR(TAG, "Unable to set file time %s (%" PRIu32 ")", fullpath, GetLastError());
+-		return FALSE;
+-	}
+-
++	/* 0 means "do not change"; -1 / -2 (stop / resume automatic updates) change nothing here */
++#define DRIVE_FT_SET(li) (((li).QuadPart != 0) && ((li).QuadPart < 0xFFFFFFFFFFFFFFFEull))
+ 	FILETIME ftCreationTime = WINPR_C_ARRAY_INIT;
+ 	FILETIME ftLastAccessTime = WINPR_C_ARRAY_INIT;
+ 	FILETIME ftLastWriteTime = WINPR_C_ARRAY_INIT;
+ 	FILETIME* pftCreationTime = nullptr;
+ 	FILETIME* pftLastAccessTime = nullptr;
+ 	FILETIME* pftLastWriteTime = nullptr;
+-	if (liCreationTime.QuadPart != 0)
++	if (DRIVE_FT_SET(liCreationTime))
+ 	{
+ 		ftCreationTime.dwHighDateTime = liCreationTime.u.HighPart;
+ 		ftCreationTime.dwLowDateTime = liCreationTime.u.LowPart;
+ 		pftCreationTime = &ftCreationTime;
+ 	}
+ 
+-	if (liLastAccessTime.QuadPart != 0)
++	if (DRIVE_FT_SET(liLastAccessTime))
+ 	{
+ 		ftLastAccessTime.dwHighDateTime = liLastAccessTime.u.HighPart;
+ 		ftLastAccessTime.dwLowDateTime = liLastAccessTime.u.LowPart;
+ 		pftLastAccessTime = &ftLastAccessTime;
+ 	}
+ 
+-	if (liLastWriteTime.QuadPart != 0)
++	if (DRIVE_FT_SET(liLastWriteTime))
+ 	{
+ 		ftLastWriteTime.dwHighDateTime = liLastWriteTime.u.HighPart;
+ 		ftLastWriteTime.dwLowDateTime = liLastWriteTime.u.LowPart;
+ 		pftLastWriteTime = &ftLastWriteTime;
+ 	}
+ 
+-	if (liChangeTime.QuadPart != 0 && liChangeTime.QuadPart > liLastWriteTime.QuadPart)
++	if (DRIVE_FT_SET(liChangeTime) && liChangeTime.QuadPart > liLastWriteTime.QuadPart &&
++	    !DRIVE_FT_SET(liLastWriteTime))
+ 	{
+ 		ftLastWriteTime.dwHighDateTime = liChangeTime.u.HighPart;
+ 		ftLastWriteTime.dwLowDateTime = liChangeTime.u.LowPart;
+ 		pftLastWriteTime = &ftLastWriteTime;
+ 	}
++#undef DRIVE_FT_SET
+ 
+ 	DEBUG_WSTR("SetFileTime %s", file->fullpath);
+ 
+-	if (!SetFileAttributesW(file->fullpath, FileAttributes))
++	/* FileAttributes 0 means "do not change" */
++	if ((FileAttributes != 0) && !SetFileAttributesW(file->fullpath, FileAttributes))
+ 	{
+ 		char fullpath[MAX_PATH] = WINPR_C_ARRAY_INIT;
+ 		(void)ConvertWCharToUtf8(file->fullpath, fullpath, sizeof(fullpath));
+@@ -720,18 +924,58 @@ static BOOL drive_file_set_basic_information(DRIVE_FILE* file, UINT32 Length, wS
+ 		return FALSE;
+ 	}
+ 
+-	if (!SetFileTime(file->file_handle, pftCreationTime, pftLastAccessTime, pftLastWriteTime))
++	if (!pftLastAccessTime && !pftLastWriteTime && !pftCreationTime)
++		return TRUE;
++
++	if (file->file_handle != INVALID_HANDLE_VALUE)
+ 	{
+-		char fullpath[MAX_PATH] = WINPR_C_ARRAY_INIT;
+-		(void)ConvertWCharToUtf8(file->fullpath, fullpath, sizeof(fullpath));
+-		WLog_ERR(TAG, "Unable to set file time for %s", fullpath);
+-		return FALSE;
++		if ((pftLastAccessTime || pftLastWriteTime) &&
++		    !SetFileTime(file->file_handle, pftCreationTime, pftLastAccessTime, pftLastWriteTime))
++		{
++			char fullpath[MAX_PATH] = WINPR_C_ARRAY_INIT;
++			(void)ConvertWCharToUtf8(file->fullpath, fullpath, sizeof(fullpath));
++			WLog_ERR(TAG, "Unable to set file time for %s", fullpath);
++			return FALSE;
++		}
+ 	}
++#ifndef _WIN32
++	else if (pftLastAccessTime || pftLastWriteTime)
++	{
++		/* directories have no file handle: set the times by path */
++		struct timespec ts[2] = { { 0, UTIME_OMIT }, { 0, UTIME_OMIT } };
++		const FILETIME* fts[2] = { pftLastAccessTime, pftLastWriteTime };
++		for (size_t i = 0; i < 2; i++)
++		{
++			if (!fts[i])
++				continue;
++			const UINT64 t = (((UINT64)fts[i]->dwHighDateTime) << 32) | fts[i]->dwLowDateTime;
++			const UINT64 epoch = 116444736000000000ull;
++			if (t < epoch)
++				continue;
++			ts[i].tv_sec = (time_t)((t - epoch) / 10000000ull);
++			ts[i].tv_nsec = (long)(((t - epoch) % 10000000ull) * 100ull);
++		}
++		char* p = ConvertWCharToUtf8Alloc(file->fullpath, nullptr);
++		const int rc = p ? utimensat(AT_FDCWD, p, ts, 0) : -1;
++		free(p);
++		if (rc != 0)
++		{
++			SetLastError(ERROR_ACCESS_DENIED);
++			return FALSE;
++		}
++	}
++#endif
++
++#if defined(__APPLE__)
++	if (pftCreationTime)
++		drive_file_set_birthtime(file->fullpath, pftCreationTime);
++#endif
+ 	return TRUE;
+ }
+ 
+ WINPR_ATTR_NODISCARD
+-static BOOL drive_file_set_alloc_information(DRIVE_FILE* file, UINT32 Length, wStream* input)
++static BOOL drive_file_set_alloc_information(DRIVE_FILE* file, UINT32 Length, wStream* input,
++                                             BOOL allocationOnly)
+ {
+ 	WINPR_ASSERT(file);
+ 	const uint32_t expect = 8;
+@@ -753,6 +997,27 @@ static BOOL drive_file_set_alloc_information(DRIVE_FILE* file, UINT32 Length, wS
+ 		return FALSE;
+ 	}
+ 
++	if (size < 0)
++	{
++		SetLastError(ERROR_INVALID_PARAMETER);
++		return FALSE;
++	}
++
++	if (allocationOnly)
++	{
++		/* FileAllocationInformation only reserves space; the end of file moves only if the
++		 * allocation becomes smaller than it (MS-FSCC 2.4.4). Growing it must not append
++		 * zeros to the file. */
++		DWORD high = 0;
++		SetLastError(ERROR_SUCCESS);
++		const DWORD low = GetFileSize(file->file_handle, &high);
++		if ((low == INVALID_FILE_SIZE) && (GetLastError() != ERROR_SUCCESS))
++			return FALSE;
++		const int64_t cur = (int64_t)((((UINT64)high) << 32) | low);
++		if (size >= cur)
++			return TRUE;
++	}
++
+ 	LARGE_INTEGER liSize = { .QuadPart = size };
+ 
+ 	if (!SetFilePointerEx(file->file_handle, liSize, nullptr, FILE_BEGIN))
+@@ -812,6 +1077,26 @@ static BOOL drive_file_set_disposition_information(DRIVE_FILE* file, UINT32 Leng
+ 			SetLastError(ERROR_ACCESS_DENIED);
+ 			return FALSE;
+ 		}
++#ifndef _WIN32
++		{
++			/* fail now (as Windows does) instead of at close when the containing directory
++			 * or the volume is not writable */
++			char* p = ConvertWCharToUtf8Alloc(file->fullpath, nullptr);
++			char* sep = p ? strrchr(p, '/') : nullptr;
++			BOOL denied = FALSE;
++			if (sep)
++			{
++				*sep = '\0';
++				denied = access(p[0] ? p : "/", W_OK) != 0;
++			}
++			free(p);
++			if (denied)
++			{
++				SetLastError(ERROR_ACCESS_DENIED);
++				return FALSE;
++			}
++		}
++#endif
+ 	}
+ 
+ 	file->delete_pending = delete_pending;
+@@ -859,7 +1144,41 @@ static BOOL drive_file_set_rename_information(DRIVE_FILE* file, UINT32 Length, w
+ #endif
+ 	DEBUG_WSTR("MoveFileExW %s", file->fullpath);
+ 
+-	if (MoveFileExW(file->fullpath, fullpath,
++	BOOL moved = FALSE;
++#ifndef _WIN32
++	{
++		/* A rename that only changes case or Unicode normalisation names the same file on a
++		 * case / normalisation insensitive volume; WinPR's MoveFileEx would refuse it because
++		 * the "target" exists. */
++		char* from = ConvertWCharToUtf8Alloc(file->fullpath, nullptr);
++		char* to = ConvertWCharToUtf8Alloc(fullpath, nullptr);
++		struct stat sfrom = WINPR_C_ARRAY_INIT;
++		struct stat sto = WINPR_C_ARRAY_INIT;
++		if (from && to && (lstat(from, &sfrom) == 0) && (lstat(to, &sto) == 0) &&
++		    (sfrom.st_dev == sto.st_dev) && (sfrom.st_ino == sto.st_ino))
++		{
++			if (rename(from, to) == 0)
++				moved = TRUE;
++			else
++				SetLastError(ERROR_ACCESS_DENIED);
++			free(from);
++			free(to);
++			if (!moved)
++			{
++				free(fullpath);
++				return FALSE;
++			}
++		}
++		else
++		{
++			free(from);
++			free(to);
++		}
++	}
++#endif
++
++	if (moved ||
++	    MoveFileExW(file->fullpath, fullpath,
+ 	                MOVEFILE_COPY_ALLOWED | (ReplaceIfExists ? MOVEFILE_REPLACE_EXISTING : 0)))
+ 	{
+ 		const BOOL rc = drive_file_set_fullpath(file, fullpath);
+@@ -894,9 +1213,11 @@ BOOL drive_file_set_information(DRIVE_FILE* file, UINT32 FsInformationClass, UIN
+ 			return drive_file_set_basic_information(file, Length, input);
+ 
+ 		case FileEndOfFileInformation:
+-		/* http://msdn.microsoft.com/en-us/library/cc232067.aspx */
++			/* http://msdn.microsoft.com/en-us/library/cc232067.aspx */
++			return drive_file_set_alloc_information(file, Length, input, FALSE);
++
+ 		case FileAllocationInformation:
+-			return drive_file_set_alloc_information(file, Length, input);
++			return drive_file_set_alloc_information(file, Length, input, TRUE);
+ 
+ 		case FileDispositionInformation:
+ 			return drive_file_set_disposition_information(file, Length, input);
+@@ -943,7 +1264,7 @@ static BOOL drive_file_query_dir_info(DRIVE_FILE* file, wStream* output, size_t
+ 	Stream_Write_UINT32(output, file->find_data.nFileSizeHigh);                  /* EndOfFile */
+ 	Stream_Write_UINT32(output, file->find_data.nFileSizeLow);     /* AllocationSize */
+ 	Stream_Write_UINT32(output, file->find_data.nFileSizeHigh);    /* AllocationSize */
+-	Stream_Write_UINT32(output, file->find_data.dwFileAttributes); /* FileAttributes */
++	Stream_Write_UINT32(output, drive_file_wire_attributes(file->find_data.dwFileAttributes)); /* FileAttributes */
+ 	Stream_Write_UINT32(output, (UINT32)length);                   /* FileNameLength */
+ 	Stream_Write(output, file->find_data.cFileName, length);
+ 	return TRUE;
+@@ -978,7 +1299,7 @@ static BOOL drive_file_query_full_dir_info(DRIVE_FILE* file, wStream* output, si
+ 	Stream_Write_UINT32(output, file->find_data.nFileSizeHigh);                  /* EndOfFile */
+ 	Stream_Write_UINT32(output, file->find_data.nFileSizeLow);     /* AllocationSize */
+ 	Stream_Write_UINT32(output, file->find_data.nFileSizeHigh);    /* AllocationSize */
+-	Stream_Write_UINT32(output, file->find_data.dwFileAttributes); /* FileAttributes */
++	Stream_Write_UINT32(output, drive_file_wire_attributes(file->find_data.dwFileAttributes)); /* FileAttributes */
+ 	Stream_Write_UINT32(output, (UINT32)length);                   /* FileNameLength */
+ 	Stream_Write_UINT32(output, 0);                                /* EaSize */
+ 	Stream_Write(output, file->find_data.cFileName, length);
+@@ -1014,7 +1335,7 @@ static BOOL drive_file_query_both_dir_info(DRIVE_FILE* file, wStream* output, si
+ 	Stream_Write_UINT32(output, file->find_data.nFileSizeHigh);                  /* EndOfFile */
+ 	Stream_Write_UINT32(output, file->find_data.nFileSizeLow);     /* AllocationSize */
+ 	Stream_Write_UINT32(output, file->find_data.nFileSizeHigh);    /* AllocationSize */
+-	Stream_Write_UINT32(output, file->find_data.dwFileAttributes); /* FileAttributes */
++	Stream_Write_UINT32(output, drive_file_wire_attributes(file->find_data.dwFileAttributes)); /* FileAttributes */
+ 	Stream_Write_UINT32(output, (UINT32)length);                   /* FileNameLength */
+ 	Stream_Write_UINT32(output, 0);                                /* EaSize */
+ 	Stream_Write_UINT8(output, 0);                                 /* ShortNameLength */
+@@ -1073,6 +1394,36 @@ BOOL drive_file_query_directory(DRIVE_FILE* file, UINT32 FsInformationClass, BYT
+ 		ent_path = drive_file_combine_fullpath(file->basepath, path, PathWCharLength);
+ 		/* open new search handle and retrieve the first entry */
+ 		file->find_handle = FindFirstFileW(ent_path, &file->find_data);
++#if defined(__APPLE__)
++		if ((file->find_handle == INVALID_HANDLE_VALUE) && ent_path)
++		{
++			/* exact name lookups (Windows checks whether a name exists this way) must find
++			 * a file stored under a differently normalised or cased name */
++			const DWORD err = GetLastError();
++			char* full = ConvertWCharToUtf8Alloc(ent_path, nullptr);
++			char* sep = full ? strrchr(full, '/') : nullptr;
++			if (sep && sep[1])
++			{
++				*sep = '\0';
++				char* real = drive_file_find_equivalent_name(full[0] ? full : "/", sep + 1);
++				if (real)
++				{
++					char* retry = nullptr;
++					size_t rlen = 0;
++					winpr_asprintf(&retry, &rlen, "%s/%s", full, real);
++					WCHAR* wretry = retry ? ConvertUtf8ToWCharAlloc(retry, nullptr) : nullptr;
++					if (wretry)
++						file->find_handle = FindFirstFileW(wretry, &file->find_data);
++					free(wretry);
++					free(retry);
++					free(real);
++				}
++			}
++			free(full);
++			if (file->find_handle == INVALID_HANDLE_VALUE)
++				SetLastError(err);
++		}
++#endif
+ 		free(ent_path);
+ 
+ 		if (file->find_handle == INVALID_HANDLE_VALUE)
+@@ -1081,6 +1432,9 @@ BOOL drive_file_query_directory(DRIVE_FILE* file, UINT32 FsInformationClass, BYT
+ 	else if (!FindNextFileW(file->find_handle, &file->find_data))
+ 		goto out_fail;
+ 
++#if defined(__APPLE__)
++	drive_file_nfc_inplace(file->find_data.cFileName, ARRAYSIZE(file->find_data.cFileName));
++#endif
+ 	length = _wcslen(file->find_data.cFileName) * sizeof(WCHAR);
+ 
+ 	switch (FsInformationClass)
+diff --git a/channels/drive/client/drive_file.h b/channels/drive/client/drive_file.h
+index f2b7cfe..268c8b3 100644
+--- a/channels/drive/client/drive_file.h
++++ b/channels/drive/client/drive_file.h
+@@ -49,6 +49,7 @@ typedef struct
+ 	UINT32 DesiredAccess;
+ 	UINT32 CreateDisposition;
+ 	UINT32 CreateOptions;
++	BOOL existed; /* the object existed before IRP_MJ_CREATE (for DR_CREATE_RSP.Information) */
+ } DRIVE_FILE;
+ 
+ FREERDP_LOCAL BOOL drive_file_free(DRIVE_FILE* file);
+diff --git a/channels/drive/client/drive_main.c b/channels/drive/client/drive_main.c
+index a64f2d4..a0cd2ed 100644
+--- a/channels/drive/client/drive_main.c
++++ b/channels/drive/client/drive_main.c
+@@ -48,6 +48,13 @@
+ 
+ #include "drive_file.h"
+ 
++#if defined(__APPLE__)
++#include <sys/param.h>
++#include <sys/mount.h>
++#include <unistd.h>
++#include <CoreFoundation/CoreFoundation.h>
++#endif
++
+ /* Upper limit of files and directories a server may keep open per redirected drive.
+  * Every regular file holds a file descriptor of the client process and every request
+  * looks up its FileId in the list of open files, so the server must not be able to
+@@ -210,38 +217,42 @@ static UINT drive_process_irp_create(DRIVE_DEVICE* drive, IRP* irp)
+ 	{
+ 		void* key = (void*)(size_t)file->id;
+ 
++		/* DR_CREATE_RSP.Information (MS-SMB2 CreateAction): Windows derives e.g.
++		 * ERROR_ALREADY_EXISTS for OPEN_ALWAYS / CREATE_ALWAYS from it */
+ 		switch (CreateDisposition)
+ 		{
+ 			case FILE_SUPERSEDE:
++				Information = file->existed ? FILE_SUPERSEDED : FILE_CREATED;
++				break;
++
+ 			case FILE_OPEN:
++				Information = FILE_OPENED;
++				break;
++
+ 			case FILE_CREATE:
+-			case FILE_OVERWRITE:
+-				Information = FILE_SUPERSEDED;
++				Information = FILE_CREATED;
+ 				break;
+ 
+ 			case FILE_OPEN_IF:
+-				Information = FILE_OPENED;
++				Information = file->existed ? FILE_OPENED : FILE_CREATED;
+ 				break;
+ 
+-			case FILE_OVERWRITE_IF:
++			case FILE_OVERWRITE:
+ 				Information = FILE_OVERWRITTEN;
+ 				break;
+ 
++			case FILE_OVERWRITE_IF:
++				Information = file->existed ? FILE_OVERWRITTEN : FILE_CREATED;
++				break;
++
+ 			default:
+ 				Information = 0;
+ 				break;
+ 		}
+ 
+-		if (allocationSize > 0)
+-		{
+-			const BYTE buffer[] = { '\0' };
+-			if (!drive_file_seek(file, allocationSize - sizeof(buffer)) ||
+-			    !drive_file_write(file, buffer, sizeof(buffer)))
+-			{
+-				drive_file_free(file);
+-				return ERROR_INTERNAL_ERROR;
+-			}
+-		}
++		/* AllocationSize is a space reservation hint (MS-SMB2 2.2.13); it must not change the
++		 * end of file (upstream wrote a byte at AllocationSize - 1, growing every such file) */
++		WINPR_UNUSED(allocationSize);
+ 
+ 		if (!ListDictionary_Add(drive->files, key, file))
+ 		{
+@@ -465,6 +476,84 @@ static UINT drive_process_irp_set_information(DRIVE_DEVICE* drive, IRP* irp)
+ 	return CHANNEL_RC_OK;
+ }
+ 
++typedef struct
++{
++	UINT64 total;  /* bytes */
++	UINT64 avail;  /* bytes available to the user */
++	UINT32 bytesPerSector;
++	UINT32 sectorsPerCluster;
++	UINT32 serial;
++	BOOL caseSensitive;
++	UINT32 maxName;
++} DRIVE_VOLUME_INFO;
++
++static void drive_query_volume(const WCHAR* path, DRIVE_VOLUME_INFO* vi)
++{
++	const DRIVE_VOLUME_INFO empty = WINPR_C_ARRAY_INIT;
++	*vi = empty;
++	vi->bytesPerSector = 512;
++	vi->sectorsPerCluster = 8;
++	vi->maxName = 255;
++#if defined(__APPLE__)
++	char* p = ConvertWCharToUtf8Alloc(path, nullptr);
++	if (!p)
++		return;
++	struct statfs sfs = WINPR_C_ARRAY_INIT;
++	if (statfs(p, &sfs) == 0)
++	{
++		const UINT64 bsize = sfs.f_bsize ? sfs.f_bsize : 4096;
++		vi->total = (UINT64)sfs.f_blocks * bsize;
++		vi->avail = (UINT64)sfs.f_bavail * bsize;
++		if ((bsize >= 512) && (bsize % 512 == 0) && (bsize / 512 <= 128))
++			vi->sectorsPerCluster = (UINT32)(bsize / 512);
++		/* stable for the volume (upstream derived it from the free space, so it changed
++		 * with every write) */
++		vi->serial = (UINT32)sfs.f_fsid.val[0] ^ ((UINT32)sfs.f_fsid.val[1] * 0x9E3779B1u);
++	}
++	else
++		WLog_WARN(TAG, "statfs failed for the shared folder: errno %d", errno);
++
++	/* APFS: space macOS frees on demand (purgeable) counts as available, as in Finder */
++	CFURLRef url = CFURLCreateFromFileSystemRepresentation(kCFAllocatorDefault, (const UInt8*)p,
++	                                                       (CFIndex)strlen(p), TRUE);
++	if (url)
++	{
++		CFNumberRef num = nullptr;
++		if (CFURLCopyResourcePropertyForKey(url, kCFURLVolumeAvailableCapacityForImportantUsageKey,
++		                                    &num, nullptr) &&
++		    num)
++		{
++			SInt64 v = 0;
++			if (CFNumberGetValue(num, kCFNumberSInt64Type, &v) && (v > 0) &&
++			    ((UINT64)v > vi->avail) && ((UINT64)v <= vi->total))
++				vi->avail = (UINT64)v;
++		}
++		if (num)
++			CFRelease(num);
++		CFRelease(url);
++	}
++
++	const long cs = pathconf(p, _PC_CASE_SENSITIVE);
++	vi->caseSensitive = (cs == 1);
++	const long nm = pathconf(p, _PC_NAME_MAX);
++	if ((nm > 0) && (nm < 32768))
++		vi->maxName = (UINT32)nm;
++	free(p);
++#else
++	DWORD spc = 0;
++	DWORD bps = 0;
++	DWORD freec = 0;
++	DWORD totalc = 0;
++	if (GetDiskFreeSpaceW(path, &spc, &bps, &freec, &totalc))
++	{
++		vi->total = 1ull * totalc * spc * bps;
++		vi->avail = 1ull * freec * spc * bps;
++	}
++	vi->caseSensitive = TRUE;
++	vi->serial = freec & 0xffff;
++#endif
++}
++
+ /**
+  * Function description
+  *
+@@ -473,10 +562,6 @@ static UINT drive_process_irp_set_information(DRIVE_DEVICE* drive, IRP* irp)
+ static UINT drive_process_irp_query_volume_information(DRIVE_DEVICE* drive, IRP* irp)
+ {
+ 	UINT32 FsInformationClass = 0;
+-	DWORD lpSectorsPerCluster = 0;
+-	DWORD lpBytesPerSector = 0;
+-	DWORD lpNumberOfFreeClusters = 0;
+-	DWORD lpTotalNumberOfClusters = 0;
+ 	WIN32_FILE_ATTRIBUTE_DATA wfad = WINPR_C_ARRAY_INIT;
+ 
+ 	WINPR_ASSERT(drive);
+@@ -488,18 +573,14 @@ static UINT drive_process_irp_query_volume_information(DRIVE_DEVICE* drive, IRP*
+ 		return ERROR_INVALID_DATA;
+ 
+ 	Stream_Read_UINT32(irp->input, FsInformationClass);
+-	if (!GetDiskFreeSpaceW(drive->path, &lpSectorsPerCluster, &lpBytesPerSector,
+-	                       &lpNumberOfFreeClusters, &lpTotalNumberOfClusters))
+-	{
+-		const UINT32 err = GetLastError();
+-		const HRESULT herr = HRESULT_FROM_WIN32(err);
+-		WLog_WARN(TAG, "GetDiskFreeSpaceW failed: %s [%" PRId32 "], win32=%s [%" PRIu32 "]",
+-		          NtStatus2Tag(herr), herr, Win32ErrorCode2Tag(err & 0xFFFF), err);
+-		lpSectorsPerCluster = 0;
+-		lpBytesPerSector = 0;
+-		lpNumberOfFreeClusters = 0;
+-		lpTotalNumberOfClusters = 0;
+-	}
++
++	DRIVE_VOLUME_INFO vi = WINPR_C_ARRAY_INIT;
++	drive_query_volume(drive->path, &vi);
++	const UINT64 clusterBytes = 1ull * vi.bytesPerSector * vi.sectorsPerCluster;
++	const UINT64 lpTotalNumberOfClusters = vi.total / clusterBytes;
++	const UINT64 lpNumberOfFreeClusters = vi.avail / clusterBytes;
++	const UINT32 lpSectorsPerCluster = vi.sectorsPerCluster;
++	const UINT32 lpBytesPerSector = vi.bytesPerSector;
+ 
+ 	switch (FsInformationClass)
+ 	{
+@@ -536,7 +617,7 @@ static UINT drive_process_irp_query_volume_information(DRIVE_DEVICE* drive, IRP*
+ 			Stream_Write_UINT32(output, wfad.ftCreationTime.dwLowDateTime); /* VolumeCreationTime */
+ 			Stream_Write_UINT32(output,
+ 			                    wfad.ftCreationTime.dwHighDateTime);      /* VolumeCreationTime */
+-			Stream_Write_UINT32(output, lpNumberOfFreeClusters & 0xffff); /* VolumeSerialNumber */
++			Stream_Write_UINT32(output, vi.serial);                       /* VolumeSerialNumber */
+ 			Stream_Write_UINT32(output, (UINT32)volumeLabelLen);          /* VolumeLabelLength */
+ 			Stream_Write_UINT8(output, 0);                                /* SupportsObjects */
+ 			/* Reserved(1), MUST NOT be added! */
+@@ -564,8 +645,9 @@ static UINT drive_process_irp_query_volume_information(DRIVE_DEVICE* drive, IRP*
+ 		{
+ 			WCHAR LabelBuffer[32] = WINPR_C_ARRAY_INIT;
+ 			/* http://msdn.microsoft.com/en-us/library/cc232101.aspx */
++			/* Not "FAT32": Windows refuses to copy files larger than 4 GB to a FAT volume. */
+ 			const WCHAR* diskType =
+-			    InitializeConstWCharFromUtf8("FAT32", LabelBuffer, ARRAYSIZE(LabelBuffer));
++			    InitializeConstWCharFromUtf8("NTFS", LabelBuffer, ARRAYSIZE(LabelBuffer));
+ 			const size_t diskTypeLen = (_wcslen(diskType) + 1) * sizeof(WCHAR);
+ 			const size_t length = 12ul + diskTypeLen;
+ 
+@@ -580,9 +662,10 @@ static UINT drive_process_irp_query_volume_information(DRIVE_DEVICE* drive, IRP*
+ 				return CHANNEL_RC_NO_MEMORY;
+ 			}
+ 
+-			Stream_Write_UINT32(output, FILE_CASE_SENSITIVE_SEARCH | FILE_CASE_PRESERVED_NAMES |
++			Stream_Write_UINT32(output, (vi.caseSensitive ? FILE_CASE_SENSITIVE_SEARCH : 0) |
++			                                FILE_CASE_PRESERVED_NAMES |
+ 			                                FILE_UNICODE_ON_DISK); /* FileSystemAttributes */
+-			Stream_Write_UINT32(output, MAX_PATH);                 /* MaximumComponentNameLength */
++			Stream_Write_UINT32(output, vi.maxName); /* MaximumComponentNameLength */
+ 			Stream_Write_UINT32(output, (UINT32)diskTypeLen);      /* FileSystemNameLength */
+ 			Stream_Write(output, diskType, diskTypeLen);           /* FileSystemName (Unicode) */
+ 		}
+@@ -1003,11 +1086,18 @@ static UINT drive_register_drive_path(PDEVICE_SERVICE_ENTRY_POINTS pEntryPoints,
+ 
+ 	if (name[0] && path[0])
+ 	{
+-		size_t pathLength = strnlen(path, MAX_PATH);
+-		if (pathLength == MAX_PATH)
++		/* MAX_PATH (260 bytes) is far too short for UTF-8 paths with non-Latin names (a
++		 * Korean syllable takes 3 bytes); the platform limit applies instead. */
++#if defined(PATH_MAX)
++#define DRIVE_MAX_BASE_PATH PATH_MAX
++#else
++#define DRIVE_MAX_BASE_PATH 4096
++#endif
++		size_t pathLength = strnlen(path, DRIVE_MAX_BASE_PATH);
++		if (pathLength == DRIVE_MAX_BASE_PATH)
+ 		{
+ 			WLog_ERR(TAG, "Path is longer than %d bytes, which is currently not supported.",
+-			         MAX_PATH);
++			         DRIVE_MAX_BASE_PATH);
+ 			return ERROR_INVALID_PARAMETER;
+ 		}
+ 
+@@ -1145,6 +1235,14 @@ static UINT handle_all_drives(RDPDR_DRIVE* drive, PDEVICE_SERVICE_ENTRY_POINTS p
+ 	WINPR_ASSERT(drive);
+ 	WINPR_ASSERT(pEntryPoints);
+ 
++#if defined(__APPLE__)
++	/* WinPR's GetLogicalDriveStrings() returns "/" here, which would share the whole start-up
++	 * disk. On macOS the volumes are enumerated by the rdpdr hotplug code (/Volumes). */
++	WINPR_UNUSED(drive);
++	WINPR_UNUSED(pEntryPoints);
++	return CHANNEL_RC_OK;
++#endif
++
+ 	/* Enumerate all devices: */
+ 	const DWORD dlen = GetLogicalDriveStringsW(0, nullptr);
+ 
+diff --git a/channels/printer/client/cups/printer_cups.c b/channels/printer/client/cups/printer_cups.c
+index 225b1fd..246d5f1 100644
+--- a/channels/printer/client/cups/printer_cups.c
++++ b/channels/printer/client/cups/printer_cups.c
+@@ -382,6 +382,13 @@ static rdpPrinter** printer_cups_enum_printers(rdpPrinterDriver* driver)
+ 	for (size_t i = 0; i < (size_t)num_dests; i++)
+ 	{
+ 		const cups_dest_t* dest = &dests[i];
++		/* Naru: like mstsc, redirect installed printers only. Printers that CUPS merely
++		 * discovered on the network (other Macs' shared printers via Bonjour) are left out
++		 * unless one is the default. */
++		const char* ptype = cupsGetOption("printer-type", dest->num_options, dest->options);
++		const unsigned long type = ptype ? strtoul(ptype, nullptr, 0) : 0;
++		if ((type & CUPS_PRINTER_DISCOVERED) && !dest->is_default)
++			continue;
+ 		if (dest->instance == nullptr)
+ 		{
+ 			rdpPrinter* current = printer_cups_new_printer((rdpCupsPrinterDriver*)driver,
+diff --git a/channels/rdpdr/client/rdpdr_main.c b/channels/rdpdr/client/rdpdr_main.c
+index 3b5b3c9..0fd43bc 100644
+--- a/channels/rdpdr/client/rdpdr_main.c
++++ b/channels/rdpdr/client/rdpdr_main.c
+@@ -55,6 +55,8 @@
+ 
+ #ifdef __MACOSX__
+ #include <CoreFoundation/CoreFoundation.h>
++#include <sys/param.h>
++#include <sys/mount.h>
+ #include <stdio.h>
+ #include <dirent.h>
+ #include <sys/types.h>
+@@ -573,146 +575,199 @@ static DWORD WINAPI drive_hotplug_thread_func(LPVOID arg)
+ 
+ #elif defined(__MACOSX__)
+ 
+-#define MAX_USB_DEVICES 100
++/* macOS hotplug (Naru patch): only local, browsable volumes mounted under /Volumes are
++ * candidates (USB sticks, SD cards, external disks, disk images). Upstream shared every entry of
++ * /Volumes, including the "Macintosh HD" symlink to "/" (the whole start-up disk) and network
++ * shares, treated the BOOL result of rdpdr_load_drive() as an error code and matched paths by
++ * prefix. With "DynamicDrives" only volumes mounted after the connection are shared. */
+ 
+-typedef struct
++static BOOL hotplug_is_candidate(const struct statfs* m)
+ {
+-	char* path;
+-	BOOL to_add;
+-} hotplug_dev;
++	if (strncmp(m->f_mntonname, "/Volumes/", 9) != 0 || (m->f_mntonname[9] == '\0'))
++		return FALSE;
++	if ((m->f_flags & MNT_LOCAL) == 0)
++		return FALSE;
++	if (m->f_flags & (MNT_ROOTFS | MNT_DONTBROWSE))
++		return FALSE;
++	return TRUE;
++}
++
++static BOOL hotplug_list_contains(char** list, size_t count, const char* path)
++{
++	for (size_t i = 0; i < count; i++)
++	{
++		if (list[i] && (strcmp(list[i], path) == 0))
++			return TRUE;
++	}
++	return FALSE;
++}
++
++static void hotplug_free_initial(rdpdrPlugin* rdpdr)
++{
++	for (size_t i = 0; i < rdpdr->hotplugInitialCount; i++)
++		free(rdpdr->hotplugInitial[i]);
++	free((void*)rdpdr->hotplugInitial);
++	rdpdr->hotplugInitial = nullptr;
++	rdpdr->hotplugInitialCount = 0;
++}
++
++/* volumes present when the connection starts are not shared in "drives plugged in later" mode */
++static void hotplug_snapshot_initial(rdpdrPlugin* rdpdr)
++{
++	hotplug_free_initial(rdpdr);
++	struct statfs* mnts = nullptr;
++	const int n = getmntinfo(&mnts, MNT_NOWAIT);
++	if (n <= 0)
++		return;
++	rdpdr->hotplugInitial = (char**)calloc((size_t)n, sizeof(char*));
++	if (!rdpdr->hotplugInitial)
++		return;
++	for (int i = 0; i < n; i++)
++	{
++		if (hotplug_is_candidate(&mnts[i]))
++			rdpdr->hotplugInitial[rdpdr->hotplugInitialCount++] = _strdup(mnts[i].f_mntonname);
++	}
++}
++
++/* drive name: the volume name restricted to characters every server displays */
++static void hotplug_drive_name(const char* path, char* name, size_t size)
++{
++	const char* base = strrchr(path, '/');
++	base = base ? base + 1 : path;
++	size_t o = 0;
++	BOOL any = FALSE;
++	for (const char* c = base; *c && (o + 1 < size) && (o < 32); c++)
++	{
++		const unsigned char ch = (unsigned char)*c;
++		if (((ch >= 'a') && (ch <= 'z')) || ((ch >= 'A') && (ch <= 'Z')) ||
++		    ((ch >= '0') && (ch <= '9')) || (ch == '-') || (ch == '_'))
++		{
++			name[o++] = (char)ch;
++			any = TRUE;
++		}
++		else if ((ch < 0x80) || ((ch & 0xC0) == 0xC0))
++		{
++			/* one '_' per ASCII symbol or per UTF-8 sequence */
++			if ((o == 0) || (name[o - 1] != '_'))
++				name[o++] = '_';
++		}
++	}
++	name[o] = '\0';
++	if (!any)
++		(void)snprintf(name, size, "Removable");
++}
+ 
+ /**
+  * Function description
+  *
+  * @return 0 on success, otherwise a Win32 error code
+  */
+-static UINT handle_hotplug(WINPR_ATTR_UNUSED RdpdrClientContext* context,
+-                           WINPR_ATTR_UNUSED RdpdrHotplugEventType type)
++static UINT handle_hotplug(RdpdrClientContext* context, WINPR_ATTR_UNUSED RdpdrHotplugEventType type)
+ {
+ 	WINPR_ASSERT(context);
+ 	rdpdrPlugin* rdpdr = context->handle;
++	WINPR_ASSERT(rdpdr);
+ 
+-	struct dirent* pDirent = nullptr;
+-	char fullpath[PATH_MAX] = WINPR_C_ARRAY_INIT;
+-	char* szdir = (char*)"/Volumes";
+-	struct stat buf = WINPR_C_ARRAY_INIT;
+-	hotplug_dev dev_array[MAX_USB_DEVICES] = WINPR_C_ARRAY_INIT;
+-	int count = 0;
+-	DEVICE_DRIVE_EXT* device_ext = nullptr;
++	UINT error = CHANNEL_RC_OK;
+ 	ULONG_PTR* keys = nullptr;
+-	int size = 0;
+-	UINT error = ERROR_INTERNAL_ERROR;
+-
+-	DIR* pDir = opendir(szdir);
++	char** current = nullptr;
++	size_t ncurrent = 0;
+ 
+-	if (pDir == nullptr)
+-	{
+-		printf("Cannot open directory\n");
++	struct statfs* mnts = nullptr;
++	const int n = getmntinfo(&mnts, MNT_NOWAIT);
++	if (n < 0)
+ 		return ERROR_OPEN_FAILED;
++	current = (char**)calloc((size_t)n + 1, sizeof(char*));
++	if (!current)
++		return CHANNEL_RC_NO_MEMORY;
++	for (int i = 0; i < n; i++)
++	{
++		if (hotplug_is_candidate(&mnts[i]))
++		{
++			current[ncurrent] = _strdup(mnts[i].f_mntonname);
++			if (current[ncurrent])
++				ncurrent++;
++		}
+ 	}
+ 
+-	while ((pDirent = readdir(pDir)) != nullptr)
++	/* a volume from the initial snapshot that was unmounted is "new" when it comes back */
++	for (size_t i = 0; i < rdpdr->hotplugInitialCount; i++)
+ 	{
+-		if (pDirent->d_name[0] != '.')
++		if (rdpdr->hotplugInitial[i] &&
++		    !hotplug_list_contains(current, ncurrent, rdpdr->hotplugInitial[i]))
+ 		{
+-			(void)sprintf_s(fullpath, ARRAYSIZE(fullpath), "%s/%s", szdir, pDirent->d_name);
+-			if (stat(fullpath, &buf) != 0)
+-				continue;
+-
+-			if (S_ISDIR(buf.st_mode))
+-			{
+-				dev_array[size].path = _strdup(fullpath);
+-
+-				if (!dev_array[size].path)
+-				{
+-					closedir(pDir);
+-					error = CHANNEL_RC_NO_MEMORY;
+-					goto cleanup;
+-				}
+-
+-				dev_array[size++].to_add = TRUE;
+-			}
++			free(rdpdr->hotplugInitial[i]);
++			rdpdr->hotplugInitial[i] = nullptr;
+ 		}
+ 	}
+ 
+-	closedir(pDir);
+-	/* delete removed devices */
+-	count = ListDictionary_GetKeys(rdpdr->devman->devices, &keys);
+-
+-	for (size_t j = 0; j < count; j++)
++	/* remove automounted drives whose volume is gone */
++	ListDictionary_Lock(rdpdr->devman->devices);
++	const size_t count = ListDictionary_GetKeys(rdpdr->devman->devices, &keys);
++	char** registered = (char**)calloc(count + 1, sizeof(char*));
++	size_t nregistered = 0;
++	uint32_t* gone = (uint32_t*)calloc(count + 1, sizeof(uint32_t));
++	size_t ngone = 0;
++	for (size_t j = 0; registered && gone && (j < count); j++)
+ 	{
+-		char* path = nullptr;
+-		BOOL dev_found = FALSE;
+-		device_ext =
++		DEVICE_DRIVE_EXT* device_ext =
+ 		    (DEVICE_DRIVE_EXT*)ListDictionary_GetItemValue(rdpdr->devman->devices, (void*)keys[j]);
+-
+-		if (!device_ext || !device_ext->automount)
+-			continue;
+-
+-		if (device_ext->device.type != RDPDR_DTYP_FILESYSTEM)
+-			continue;
+-
+-		if (device_ext->path == nullptr)
++		if (!device_ext || (device_ext->device.type != RDPDR_DTYP_FILESYSTEM) ||
++		    !device_ext->automount || !device_ext->path)
+ 			continue;
+-
+-		path = ConvertWCharToUtf8Alloc(device_ext->path, nullptr);
++		char* path = ConvertWCharToUtf8Alloc(device_ext->path, nullptr);
+ 		if (!path)
+ 			continue;
+-
+-		/* not pluggable device */
+-		if (strstr(path, "/Volumes/") == nullptr)
++		if (strncmp(path, "/Volumes/", 9) != 0)
+ 		{
+ 			free(path);
+ 			continue;
+ 		}
+-
+-		for (size_t i = 0; i < size; i++)
++		if (hotplug_list_contains(current, ncurrent, path))
++			registered[nregistered++] = path;
++		else
+ 		{
+-			if (strstr(path, dev_array[i].path) != nullptr)
+-			{
+-				dev_found = TRUE;
+-				dev_array[i].to_add = FALSE;
+-				break;
+-			}
++			gone[ngone++] = (uint32_t)keys[j];
++			free(path);
+ 		}
++	}
++	ListDictionary_Unlock(rdpdr->devman->devices);
+ 
+-		free(path);
+-
+-		if (!dev_found)
+-		{
+-			const uint32_t ids[] = { (uint32_t)keys[j] };
+-			WINPR_ASSERT(rdpdr->context.RdpdrUnregisterDevice);
+-			error = rdpdr->context.RdpdrUnregisterDevice(&rdpdr->context, ARRAYSIZE(ids), ids);
+-			if (error)
+-			{
+-				WLog_Print(rdpdr->log, WLOG_ERROR,
+-				           "rdpdr_send_device_list_remove_request failed with error %" PRIu32 "!",
+-				           error);
+-				goto cleanup;
+-			}
+-		}
++	if (ngone > 0)
++	{
++		WINPR_ASSERT(rdpdr->context.RdpdrUnregisterDevice);
++		error = rdpdr->context.RdpdrUnregisterDevice(&rdpdr->context, ngone, gone);
++		if (error)
++			WLog_Print(rdpdr->log, WLOG_ERROR, "unregistering removed volumes failed: %" PRIu32,
++			           error);
+ 	}
+ 
+-	/* add new devices */
+-	for (size_t i = 0; i < size; i++)
++	/* add new volumes */
++	for (size_t i = 0; (error == CHANNEL_RC_OK) && (i < ncurrent); i++)
+ 	{
+-		const hotplug_dev* dev = &dev_array[i];
+-		if (dev->to_add)
++		const char* path = current[i];
++		if (registered && hotplug_list_contains(registered, nregistered, path))
++			continue;
++		if (hotplug_list_contains(rdpdr->hotplugInitial, rdpdr->hotplugInitialCount, path))
++			continue;
++		char name[64] = WINPR_C_ARRAY_INIT;
++		hotplug_drive_name(path, name, sizeof(name));
++		WLog_Print(rdpdr->log, WLOG_INFO, "hotplug: sharing volume %s as %s", path, name);
++		if (!rdpdr_load_drive(rdpdr, name, path, TRUE))
+ 		{
+-			const char* path = dev->path;
+-			const char* name = strrchr(path, '/') + 1;
+-			error = rdpdr_load_drive(rdpdr, name, path, TRUE);
+-			if (error)
+-				goto cleanup;
++			WLog_Print(rdpdr->log, WLOG_WARN, "hotplug: could not share volume %s", path);
++			continue;
+ 		}
+ 	}
+ 
+-cleanup:
++	for (size_t i = 0; registered && (i < nregistered); i++)
++		free(registered[i]);
++	free((void*)registered);
++	free(gone);
+ 	free(keys);
+-
+-	for (size_t i = 0; i < size; i++)
+-		free(dev_array[i].path);
+-
++	for (size_t i = 0; i < ncurrent; i++)
++		free(current[i]);
++	free((void*)current);
+ 	return error;
+ }
+ 
+@@ -771,6 +826,10 @@ static void first_hotplug(rdpdrPlugin* rdpdr)
+ 	}
+ }
+ 
++static void hotplug_queue_drain(WINPR_ATTR_UNUSED void* ctx)
++{
++}
++
+ static DWORD WINAPI drive_hotplug_thread_func(LPVOID arg)
+ {
+ 	rdpdrPlugin* rdpdr = (rdpdrPlugin*)arg;
+@@ -794,6 +853,9 @@ static DWORD WINAPI drive_hotplug_thread_func(LPVOID arg)
+ 	const DWORD status = WaitForMultipleObjects(ARRAYSIZE(handles), handles, FALSE, INFINITE);
+ 	WLog_Print(rdpdr->log, WLOG_DEBUG, "Stopped hotplug watcher");
+ 	FSEventStreamStop(fsev);
++	FSEventStreamInvalidate(fsev);
++	/* wait for a callback that may still run on the queue */
++	dispatch_sync_f(queue, nullptr, hotplug_queue_drain);
+ 	FSEventStreamRelease(fsev);
+ 	dispatch_release(queue);
+ 
+@@ -1205,6 +1267,9 @@ static UINT drive_hotplug_thread_terminate(rdpdrPlugin* rdpdr)
+ 		(void)CloseHandle(rdpdr->hotplugThread);
+ 		rdpdr->hotplugThread = nullptr;
+ 	}
++#if defined(__MACOSX__)
++	hotplug_free_initial(rdpdr);
++#endif
+ 
+ 	return CHANNEL_RC_OK;
+ }
+@@ -1246,6 +1311,13 @@ static UINT rdpdr_add_devices(rdpdrPlugin* rdpdr)
+ 					continue;
+ 				}
+ 
++#if defined(__MACOSX__)
++				/* "DynamicDrives": only volumes that appear after the connection */
++				if (!hotplugAll && !rdpdr->hotplugThread)
++					hotplug_snapshot_initial(rdpdr);
++				else if (hotplugAll)
++					hotplug_free_initial(rdpdr);
++#endif
+ 				if (hotplugAll)
+ 					first_hotplug(rdpdr);
+ 
+diff --git a/channels/rdpdr/client/rdpdr_main.h b/channels/rdpdr/client/rdpdr_main.h
+index 3dded56..f33c657 100644
+--- a/channels/rdpdr/client/rdpdr_main.h
++++ b/channels/rdpdr/client/rdpdr_main.h
+@@ -101,6 +101,8 @@ typedef struct
+ 
+ 	/* hotplug support */
+ 	HANDLE hotplugThread;
++	char** hotplugInitial; /* macOS: volumes mounted at connect ("DynamicDrives" ignores them) */
++	size_t hotplugInitialCount;
+ 	HANDLE stopEvent;
+ 	rdpContext* rdpcontext;
+ 	wStreamPool* pool;
+diff --git a/channels/rdpsnd/client/mac/rdpsnd_mac.m b/channels/rdpsnd/client/mac/rdpsnd_mac.m
+index 91b28dc..b229d6b 100644
+--- a/channels/rdpsnd/client/mac/rdpsnd_mac.m
++++ b/channels/rdpsnd/client/mac/rdpsnd_mac.m
+@@ -50,8 +50,27 @@
+ 	AVAudioEngine *engine;
+ 	AVAudioPlayerNode *player;
+ 	UINT64 diff;
++	volatile BOOL defaultDeviceChanged; /* set by a CoreAudio listener thread */
++	BOOL listening;
+ } rdpsndMacPlugin;
+ 
++static const AudioObjectPropertyAddress kDefaultOutputAddress = {
++	kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal,
++	kAudioObjectPropertyElementMain
++};
++
++/* The device is chosen when it is opened. When the default output changes (AirPods connect,
++ * the user picks another output) the next wave reopens it on the new default. */
++static OSStatus rdpsnd_mac_default_changed(AudioObjectID obj, UInt32 n,
++                                           const AudioObjectPropertyAddress *addr, void *ctx)
++{
++	WINPR_UNUSED(obj);
++	WINPR_UNUSED(n);
++	WINPR_UNUSED(addr);
++	((rdpsndMacPlugin *)ctx)->defaultDeviceChanged = TRUE;
++	return noErr;
++}
++
+ static BOOL rdpsnd_mac_set_format(rdpsndDevicePlugin *device, const AUDIO_FORMAT *format,
+                                   UINT32 latency)
+ {
+@@ -254,9 +273,20 @@ static void rdpsnd_mac_close(rdpsndDevicePlugin *device)
+ 	}
+ }
+ 
++/* Reported in the Client Audio Formats PDU (TSSNDCAPS_VOLUME is set): without it the client
++ * announced an initial volume of 0. The local level is applied by macOS, so report full scale. */
++static UINT32 rdpsnd_mac_get_volume(rdpsndDevicePlugin *device)
++{
++	WINPR_UNUSED(device);
++	return 0xFFFFFFFF;
++}
++
+ static void rdpsnd_mac_free(rdpsndDevicePlugin *device)
+ {
+ 	rdpsndMacPlugin *mac = (rdpsndMacPlugin *)device;
++	if (mac->listening)
++		AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &kDefaultOutputAddress,
++		                                  rdpsnd_mac_default_changed, mac);
+ 	device->Close(device);
+ 	free(mac);
+ }
+@@ -349,8 +379,16 @@ static UINT rdpsnd_mac_play(rdpsndDevicePlugin *device, const BYTE *data, size_t
+ 		AVAudioFrameCount count;
+ 		UINT64 start = GetTickCount64();
+ 
+-		if (!mac->isOpen)
+-			return 0;
++		if (mac->defaultDeviceChanged || !mac->isOpen)
++		{
++			/* also recovers from an exception that closed the device (upstream dropped all
++			 * sound until the server reopened the stream) */
++			const AUDIO_FORMAT fmt = mac->format;
++			mac->defaultDeviceChanged = FALSE;
++			device->Close(device);
++			if ((fmt.nSamplesPerSec == 0) || !device->Open(device, &fmt, mac->latency))
++				return 0;
++		}
+ 
+ 		step = 2 * mac->format.nChannels;
+ 
+@@ -433,11 +471,14 @@ static UINT rdpsnd_mac_play(rdpsndDevicePlugin *device, const BYTE *data, size_t
+ 		return CHANNEL_RC_NO_MEMORY;
+ 
+ 	mac->device.Open = rdpsnd_mac_open;
++	mac->device.GetVolume = rdpsnd_mac_get_volume;
+ 	mac->device.FormatSupported = rdpsnd_mac_format_supported;
+ 	mac->device.SetVolume = rdpsnd_mac_set_volume;
+ 	mac->device.Play = rdpsnd_mac_play;
+ 	mac->device.Close = rdpsnd_mac_close;
+ 	mac->device.Free = rdpsnd_mac_free;
++	mac->listening = AudioObjectAddPropertyListener(kAudioObjectSystemObject, &kDefaultOutputAddress,
++	                                                rdpsnd_mac_default_changed, mac) == noErr;
+ 	pEntryPoints->pRegisterRdpsndDevice(pEntryPoints->rdpsnd, (rdpsndDevicePlugin *)mac);
+ 	return CHANNEL_RC_OK;
+ }

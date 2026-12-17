@@ -1,0 +1,141 @@
+Naru patch 0015: video decode-failure counter + VideoToolbox decoder selection for tests.
+
+- libfreerdp/gdi/gfx.c, include/freerdp/gdi/gdi.h: every RDPGFX video command whose decode
+  fails (AVC420, AVC444/v2, HEVC420/444, AV1, AV2: the "ignoring update" paths, which keep the
+  channel and acknowledge the frame) increments rdpGdi.codecDecodeErrors and records the codecId
+  in rdpGdi.lastDecodeErrorCodecId. Feature macro FREERDP_GDI_HAVE_DECODE_ERRORS. Behaviour is
+  otherwise unchanged. The Naru facade (naru_stats.c) reads the counter around each surface
+  command to count consecutive failures and request a refresh.
+- libfreerdp/codec/h264_videotoolbox.m: FREERDP_VT_DECODER=software|hardware selects the
+  VideoToolbox decoder specification (unset = NULL = Apple decides, as before). Test switch for
+  the software path a Mac without HEVC/H.264 hardware takes.
+See build/handoff/codec-verification.md.
+
+diff --git a/include/freerdp/gdi/gdi.h b/include/freerdp/gdi/gdi.h
+index 55d1cab..068304b 100644
+--- a/include/freerdp/gdi/gdi.h
++++ b/include/freerdp/gdi/gdi.h
+@@ -521,9 +521,16 @@ extern "C"
+ 
+ 		wLog* log;
+ 		UINT32 geometryInstances; /**< open geometry channel instances @since version 3.34.0 */
++		/* Naru 0015: RDPGFX video commands (AVC420/AVC444/HEVC/AV1/AV2) whose decode failed and
++		 * were dropped ("ignoring update"), and the codecId of the last one. Graphics thread. */
++		UINT64 codecDecodeErrors;
++		UINT32 lastDecodeErrorCodecId;
+ 	};
+ 	typedef struct rdp_gdi rdpGdi;
+ 
++/* Naru 0015: rdpGdi has codecDecodeErrors / lastDecodeErrorCodecId */
++#define FREERDP_GDI_HAVE_DECODE_ERRORS 1
++
+ 	WINPR_ATTR_NODISCARD
+ 	FREERDP_API DWORD gdi_rop3_code(BYTE code);
+ 
+diff --git a/libfreerdp/codec/h264_videotoolbox.m b/libfreerdp/codec/h264_videotoolbox.m
+index 9c2461f..e11a865 100644
+--- a/libfreerdp/codec/h264_videotoolbox.m
++++ b/libfreerdp/codec/h264_videotoolbox.m
+@@ -620,6 +620,24 @@ static BOOL videotoolbox_is_deep(OSType format)
+ 	}
+ }
+ 
++/* Naru 0015: see the VTDecompressionSessionCreate call. NULL = Apple decides (default). */
++static CFDictionaryRef videotoolbox_decoder_spec(void)
++{
++	const char *env = getenv("FREERDP_VT_DECODER");
++	if (!env)
++		return nullptr;
++	const BOOL sw = (strcmp(env, "software") == 0);
++	const BOOL hw = (strcmp(env, "hardware") == 0);
++	if (!sw && !hw)
++		return nullptr;
++	const void *keys[] = { kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder,
++		                   kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder };
++	const void *values[] = { sw ? kCFBooleanFalse : kCFBooleanTrue,
++		                     sw ? kCFBooleanFalse : kCFBooleanTrue };
++	return CFDictionaryCreate(kCFAllocatorDefault, keys, values, ARRAYSIZE(keys),
++	                          &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
++}
++
+ WINPR_ATTR_NODISCARD
+ static BOOL videotoolbox_ensure_session(H264_CONTEXT *h264, UINT32 ppsId)
+ {
+@@ -709,9 +727,14 @@ static BOOL videotoolbox_ensure_session(H264_CONTEXT *h264, UINT32 ppsId)
+ 	}
+ 	const VTDecompressionOutputCallbackRecord callback = { videotoolbox_output, nullptr };
+ 	/* A NULL decoder specification leaves hardware/software selection to Apple.
+-	 * SoftwareGdi and H264_CONTEXT_OPTION_HW_ACCEL deliberately do not control it. */
+-	status = VTDecompressionSessionCreate(kCFAllocatorDefault, format, nullptr, attributes,
++	 * SoftwareGdi and H264_CONTEXT_OPTION_HW_ACCEL deliberately do not control it.
++	 * Naru 0015: FREERDP_VT_DECODER=software asks for Apple's software decoder (tests: the
++	 * path a Mac without the hardware decoder takes), =hardware requires the hardware one. */
++	CFDictionaryRef decoderSpec = videotoolbox_decoder_spec();
++	status = VTDecompressionSessionCreate(kCFAllocatorDefault, format, decoderSpec, attributes,
+ 	                                      &callback, &sys->session);
++	if (decoderSpec)
++		CFRelease(decoderSpec);
+ 	CFRelease(attributes);
+ 	if ((status != noErr) && (pixelFormat != rdpFormat))
+ 	{
+diff --git a/libfreerdp/gdi/gfx.c b/libfreerdp/gdi/gfx.c
+index 7aff361..1702533 100644
+--- a/libfreerdp/gdi/gfx.c
++++ b/libfreerdp/gdi/gfx.c
+@@ -51,6 +51,16 @@ static BOOL is_rect_valid(const RECTANGLE_16* rect, size_t width, size_t height)
+ 	return TRUE;
+ }
+ 
++/* Naru 0015: a video decode failure leaves the rectangle stale until the next key frame
++ * (the command is still acknowledged). Counted so the client can notice and react
++ * (request a refresh, change codec) instead of showing a frozen or corrupt picture. */
++static void gdi_note_decode_error(rdpGdi* gdi, UINT32 codecId)
++{
++	WINPR_ASSERT(gdi);
++	gdi->codecDecodeErrors++;
++	gdi->lastDecodeErrorCodecId = codecId;
++}
++
+ WINPR_ATTR_NODISCARD
+ static BOOL is_within_surface(const gdiGfxSurface* surface, const RDPGFX_SURFACE_COMMAND* cmd)
+ {
+@@ -547,6 +557,7 @@ static UINT gdi_SurfaceCommand_AV1(rdpGdi* gdi, RdpgfxClientContext* context,
+ 	if (rc < 0)
+ 	{
+ 		WLog_WARN(TAG, "freerdp_av1_decompress failure: %" PRId32 ", ignoring update.", rc);
++		gdi_note_decode_error(gdi, cmd->codecId); /* Naru 0015 */
+ 		return CHANNEL_RC_OK;
+ 	}
+ 
+@@ -626,6 +637,7 @@ static UINT gdi_SurfaceCommand_AV2(rdpGdi* gdi, RdpgfxClientContext* context,
+ 	if (rc < 0)
+ 	{
+ 		WLog_WARN(TAG, "freerdp_av2_decompress failure: %" PRId32 ", ignoring update.", rc);
++		gdi_note_decode_error(gdi, cmd->codecId); /* Naru 0015 */
+ 		return CHANNEL_RC_OK;
+ 	}
+ 
+@@ -895,6 +907,7 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
+ 	if (rc < 0)
+ 	{
+ 		WLog_WARN(TAG, "avc420_decompress failure: %" PRId32 ", ignoring update.", rc);
++		gdi_note_decode_error(gdi, cmd->codecId); /* Naru 0015 */
+ 		return CHANNEL_RC_OK;
+ 	}
+ 
+@@ -995,6 +1008,7 @@ static UINT gdi_SurfaceCommand_HEVC(rdpGdi* gdi, RdpgfxClientContext* context,
+ 	if (rc < 0)
+ 	{
+ 		WLog_WARN(TAG, "freerdp_hevc_decompress failure: %" PRId32 ", ignoring update.", rc);
++		gdi_note_decode_error(gdi, cmd->codecId); /* Naru 0015 */
+ 		return CHANNEL_RC_OK;
+ 	}
+ 
+@@ -1090,6 +1104,7 @@ static UINT gdi_SurfaceCommand_AVC444(rdpGdi* gdi, RdpgfxClientContext* context,
+ 	if (rc < 0)
+ 	{
+ 		WLog_WARN(TAG, "avc444_decompress failure: %" PRId32 ", ignoring update.", rc);
++		gdi_note_decode_error(gdi, cmd->codecId); /* Naru 0015 */
+ 		return CHANNEL_RC_OK;
+ 	}
+ 

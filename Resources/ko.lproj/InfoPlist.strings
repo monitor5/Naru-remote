@@ -1,0 +1,9 @@
+/* Korean texts of the privacy usage descriptions in Info.plist. */
+"NSLocalNetworkUsageDescription" = "Naru가 로컬 네트워크에 있는 원격 데스크톱에 연결합니다.";
+"NSMicrophoneUsageDescription" = "연결에서 마이크 리디렉션을 켜면 Naru가 마이크 소리를 원격 데스크톱으로 보냅니다.";
+"NSCameraUsageDescription" = "연결에서 카메라 리디렉션을 켜면 Naru가 카메라 영상을 원격 데스크톱으로 보냅니다.";
+"NSDesktopFolderUsageDescription" = "Naru는 선택한 폴더를 원격 데스크톱과 공유합니다. 원격 컴퓨터가 데스크탑 폴더의 파일을 열 수 있도록 접근을 허용하세요.";
+"NSDocumentsFolderUsageDescription" = "Naru는 선택한 폴더를 원격 데스크톱과 공유합니다. 원격 컴퓨터가 문서 폴더의 파일을 열 수 있도록 접근을 허용하세요.";
+"NSDownloadsFolderUsageDescription" = "Naru는 선택한 폴더를 원격 데스크톱과 공유합니다. 원격 컴퓨터가 다운로드 폴더의 파일을 열 수 있도록 접근을 허용하세요.";
+"NSRemovableVolumesUsageDescription" = "연결에서 드라이브 공유를 켜면 Naru가 외장 드라이브와 이동식 드라이브를 원격 데스크톱과 공유합니다.";
+"NSNetworkVolumesUsageDescription" = "네트워크 드라이브에 있는 폴더를 연결에 선택하면 Naru가 그 폴더를 원격 데스크톱과 공유합니다.";

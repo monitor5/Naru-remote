@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>
+	<key>CFBundleLocalizations</key><array><string>en</string><string>ko</string></array>
+	<key>CFBundleExecutable</key><string>Naru</string>
+	<key>CFBundleIconFile</key><string>Naru</string>
+	<key>CFBundleIdentifier</key><string>app.naru.Naru</string>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>CFBundleName</key><string>Naru</string>
+	<key>CFBundleDisplayName</key><string>Naru</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>__VERSION__</string>
+	<key>CFBundleVersion</key><string>__BUILD__</string>
+	<key>LSMinimumSystemVersion</key><string>14.0</string>
+	<key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+	<key>NSHighResolutionCapable</key><true/>
+	<key>NSPrincipalClass</key><string>NSApplication</string>
+	<key>NSSupportsAutomaticTermination</key><false/>
+	<key>NSSupportsSuddenTermination</key><false/>
+	<key>NSHumanReadableCopyright</key><string>Built on FreeRDP (Apache License 2.0).</string>
+
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Naru connects to remote desktops on your local network.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Naru sends microphone audio to the remote desktop when microphone redirection is enabled for a connection.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Naru sends camera video to the remote desktop when camera redirection is enabled for a connection.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Naru shares folders you choose with the remote desktop. Allow access so the remote computer can open files in your Desktop folder.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Naru shares folders you choose with the remote desktop. Allow access so the remote computer can open files in your Documents folder.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Naru shares folders you choose with the remote desktop. Allow access so the remote computer can open files in your Downloads folder.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Naru shares external and removable drives with the remote desktop when drive sharing is enabled for a connection.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Naru shares folders on network drives with the remote desktop when you choose such a folder for a connection.</string>
+
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key><string>Remote Desktop Connection</string>
+			<key>CFBundleTypeRole</key><string>Viewer</string>
+			<key>CFBundleURLSchemes</key><array><string>rdp</string></array>
+		</dict>
+	</array>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key><string>Remote Desktop Connection</string>
+			<key>CFBundleTypeRole</key><string>Viewer</string>
+			<key>LSHandlerRank</key><string>Alternate</string>
+			<key>LSItemContentTypes</key><array><string>com.microsoft.rdp</string></array>
+		</dict>
+	</array>
+	<key>UTImportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key><string>com.microsoft.rdp</string>
+			<key>UTTypeDescription</key><string>Remote Desktop Connection</string>
+			<key>UTTypeConformsTo</key><array><string>public.data</string><string>public.text</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key><array><string>rdp</string></array>
+				<key>public.mime-type</key><array><string>application/x-rdp</string></array>
+			</dict>
+		</dict>
+	</array>
+</dict>
+</plist>

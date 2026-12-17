@@ -1,0 +1,38 @@
+Display Control client: the Monitor Layout PDU header counted monitors that were not written.
+
+disp_send_display_control_monitor_layout_pdu() computed header.length from the caller's
+NumMonitors and only afterwards clamped NumMonitors to the server's MaxNumMonitors, so a layout
+with more monitors than the server allows went out with a header length larger than the PDU
+(the FreeRDP server's disp_read_header rejects it; a strict Windows host may drop the channel).
+The clamp now happens before the header is built. No other change; layouts within the limit
+are byte-identical.
+
+Naru-Scope: client engine
+Found by: Naru multi-monitor phase 1 (build/handoff/multimon.md §4); Naru's facade also clamps
+(and keeps the primary) before calling SendMonitorLayout, so this patch is defence in depth.
+
+diff --git a/channels/disp/client/disp_main.c b/channels/disp/client/disp_main.c
+index 03eb2d3..c295ee6 100644
+--- a/channels/disp/client/disp_main.c
++++ b/channels/disp/client/disp_main.c
+@@ -72,6 +72,10 @@ disp_send_display_control_monitor_layout_pdu(GENERIC_CHANNEL_CALLBACK* callback,
+ 	DISP_PLUGIN* disp = (DISP_PLUGIN*)callback->plugin;
+ 	WINPR_ASSERT(disp);
+ 
++	/* Clamp before the header: its length must count the monitors that are written. */
++	if (NumMonitors > disp->MaxNumMonitors)
++		NumMonitors = disp->MaxNumMonitors;
++
+ 	const UINT32 MonitorLayoutSize = DISPLAY_CONTROL_MONITOR_LAYOUT_SIZE;
+ 	const DISPLAY_CONTROL_HEADER header = { .length = 8 + 8 + (NumMonitors * MonitorLayoutSize),
+ 		                                    .type = DISPLAY_CONTROL_PDU_TYPE_MONITOR_LAYOUT };
+@@ -91,9 +95,6 @@ disp_send_display_control_monitor_layout_pdu(GENERIC_CHANNEL_CALLBACK* callback,
+ 		goto out;
+ 	}
+ 
+-	if (NumMonitors > disp->MaxNumMonitors)
+-		NumMonitors = disp->MaxNumMonitors;
+-
+ 	Stream_Write_UINT32(s, MonitorLayoutSize); /* MonitorLayoutSize (4 bytes) */
+ 	Stream_Write_UINT32(s, NumMonitors);       /* NumMonitors (4 bytes) */
+ 	WLog_Print(disp->base.log, level, "NumMonitors=%" PRIu32 "", NumMonitors);

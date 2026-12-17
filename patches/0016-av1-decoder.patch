@@ -1,0 +1,110 @@
+Naru patch 0016: AV1 (dav1d) decoder — threads, bounded frame size, clean recovery, no
+encoder buffers in a decoder.
+
+Only matters for an engine built with WITH_GFX_AV1=ON (scripts/build-freerdp.sh; dav1d from
+scripts/build-deps.sh WITH_AV1=1). Without AV1 the file is not compiled: the patch is inert.
+libfreerdp/codec/av1.c:
+- freerdp_av1_context_reset (decoder): dav1d gets 4 threads on 8+ cores (2 on 4+) instead of
+  1, still max_frame_delay 1 (no frame-parallel latency; the threads work inside one picture).
+  FREERDP_AV1_THREADS=<1..64> overrides (1 = upstream). M1 Max, full motion: 1080p 11 -> 8 ms,
+  4K 20-23 -> 11-13 ms, 5K 32-94 -> 14-20 ms per frame.
+- same: dav1d frame_size_limit = 2 x surface pixels: a sequence header claiming far more than
+  the surface (AV1 allows 65536x65536) is refused instead of allocating for it.
+- same: the 3 YUV planes (encoder input, 5 bytes/pixel: 41 MB for a 4K surface) are no longer
+  allocated for a decoder context, which never uses them.
+- freerdp_av1_decompress: dav1d_flush() after a failed temporal unit, so data dav1d kept from
+  the bad unit is not glued to the next key frame (fuzz: key-frame recovery 58/60 -> 60/60).
+Measurements: build/handoff/codec-verification.md (AV1 section).
+
+diff --git a/libfreerdp/codec/av1.c b/libfreerdp/codec/av1.c
+index 6f736e7..d849c53 100644
+--- a/libfreerdp/codec/av1.c
++++ b/libfreerdp/codec/av1.c
+@@ -784,6 +784,9 @@ INT32 freerdp_av1_decompress(FREERDP_AV1_CONTEXT* av1, const BYTE* pSrcData, UIN
+ 		{
+ 			WLog_Print(av1->log, WLOG_WARN, "dav1d_send_data: %d", src);
+ 			dav1d_data_unref(&data);
++			/* Naru 0016: drop what dav1d kept of the bad temporal unit, so the next key
++			 * frame starts clean instead of being appended to the broken data. */
++			dav1d_flush(av1->dav1d);
+ 			return -1;
+ 		}
+ 
+@@ -792,6 +795,7 @@ INT32 freerdp_av1_decompress(FREERDP_AV1_CONTEXT* av1, const BYTE* pSrcData, UIN
+ 		if ((rc != TRUE) && (rc != FALSE))
+ 		{
+ 			dav1d_data_unref(&data);
++			dav1d_flush(av1->dav1d); /* Naru 0016: as above */
+ 			return rc;
+ 		}
+ 	}
+@@ -805,7 +809,10 @@ INT32 freerdp_av1_decompress(FREERDP_AV1_CONTEXT* av1, const BYTE* pSrcData, UIN
+ 		if (rc == FALSE)
+ 			break;
+ 		if (rc != TRUE)
++		{
++			dav1d_flush(av1->dav1d); /* Naru 0016: as above */
+ 			return rc;
++		}
+ 	}
+ 
+ 	return TRUE;
+@@ -896,6 +903,24 @@ INT32 freerdp_av1_decompress(FREERDP_AV1_CONTEXT* av1, const BYTE* pSrcData, UIN
+ #endif
+ }
+ 
++#if defined(WITH_DAV1D)
++/* Naru 0016: see freerdp_av1_context_reset */
++static int av1_decoder_threads(void)
++{
++	const char* env = getenv("FREERDP_AV1_THREADS");
++	if (env)
++	{
++		const int v = atoi(env);
++		if ((v >= 1) && (v <= 64))
++			return v;
++	}
++	SYSTEM_INFO si = WINPR_C_ARRAY_INIT;
++	GetNativeSystemInfo(&si);
++	const DWORD n = si.dwNumberOfProcessors;
++	return (n >= 8) ? 4 : (n >= 4) ? 2 : 1;
++}
++#endif
++
+ BOOL freerdp_av1_context_reset(FREERDP_AV1_CONTEXT* av1, UINT32 width, UINT32 height)
+ {
+ 	if (av1->encoder)
+@@ -968,10 +993,18 @@ BOOL freerdp_av1_context_reset(FREERDP_AV1_CONTEXT* av1, UINT32 width, UINT32 he
+ 
+ 		Dav1dSettings settings = WINPR_C_ARRAY_INIT;
+ 		dav1d_default_settings(&settings);
+-		/* Single-threaded: freerdp_av1_decompress() needs its picture back synchronously,
+-		 * not held back by frame-parallel decoding. */
+-		settings.n_threads = 1;
++		/* freerdp_av1_decompress() needs its picture back synchronously: no frame-parallel
++		 * decoding (max_frame_delay 1). Naru 0016: tile / post-filter threads still help a
++		 * large picture without adding latency (dav1d uses them inside one frame);
++		 * FREERDP_AV1_THREADS overrides (1 = upstream behaviour). */
++		settings.n_threads = av1_decoder_threads();
+ 		settings.max_frame_delay = 1;
++		/* Naru 0016: a picture is never larger than its surface; refuse sequence headers that
++		 * claim more (up to 65536x65536 = gigabytes of frame buffers), with room for padding. */
++		{
++			const uint64_t px = 2ull * width * height + 64ull * 64ull;
++			settings.frame_size_limit = (px > UINT32_MAX) ? UINT32_MAX : (unsigned)px;
++		}
+ 
+ 		const int rc = dav1d_open(&av1->dav1d, &settings);
+ 		if (rc < 0)
+@@ -1001,6 +1034,11 @@ BOOL freerdp_av1_context_reset(FREERDP_AV1_CONTEXT* av1, UINT32 width, UINT32 he
+ 	}
+ 
+ 	av1->yuvWidth = width;
++	av1->yuvHeight = height;
++	/* Naru 0016: the YUV planes below are the encoder's input; a decoder never touches them
++	 * (5 bytes per pixel, 41 MB per 4K surface, allocated for nothing before). */
++	if (!av1->encoder)
++		return TRUE;
+ 	av1->yuvStride[0] = width;
+ 
+ 	const size_t pad = av1->yuvStride[0] % 16;

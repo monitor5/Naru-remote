@@ -1,0 +1,20 @@
+sfreerdp-server: bind address from $SFREERDP_BIND (test server only)
+
+Naru-Scope: test-server
+Only touches server/Sample (not built into the client engine); scripts/build-freerdp.sh skips it.
+See patches/README.md.
+
+diff --git a/server/Sample/sfreerdp.c b/server/Sample/sfreerdp.c
+index 59d17c1..589704c 100644
+--- a/server/Sample/sfreerdp.c
++++ b/server/Sample/sfreerdp.c
+@@ -1573,7 +1573,8 @@ int main(int argc, char* argv[])
+ 	else
+ 	{
+ 		WINPR_ASSERT(instance->Open);
+-		started = instance->Open(instance, nullptr, (UINT16)port);
++		/* Naru test harness: SFREERDP_BIND=127.0.0.1 keeps the test server off the LAN. */
++		started = instance->Open(instance, getenv("SFREERDP_BIND"), (UINT16)port);
+ 	}
+ 
+ 	if (started)

@@ -1,0 +1,7 @@
+/* English is the source language; strings come from the code. */
+
+/* link liveness (liveness.md) */
+"No network. Waiting for it to come back…" = "No network. Waiting for it to come back…";
+"Reconnecting… (attempt %lld)" = "Reconnecting… (attempt %lld)";
+"Reconnecting… Next attempt in %lld s." = "Reconnecting… Next attempt in %lld s.";
+"Link" = "Link";

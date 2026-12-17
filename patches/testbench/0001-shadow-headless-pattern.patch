@@ -1,0 +1,798 @@
+diff --git a/libfreerdp/codec/h264_videotoolbox.m b/libfreerdp/codec/h264_videotoolbox.m
+index 3337377..578659d 100644
+--- a/libfreerdp/codec/h264_videotoolbox.m
++++ b/libfreerdp/codec/h264_videotoolbox.m
+@@ -873,9 +873,32 @@ static BOOL videotoolbox_encoder_create(H264_CONTEXT *h264, H264_CONTEXT_VT_ENCO
+ 	/* IOSurface backed buffers go to the hardware encoder without a copy */
+ 	CFDictionarySetValue(source, kCVPixelBufferIOSurfacePropertiesKey, surface);
+ 
++	/* Naru test bench: FREERDP_VT_LOW_LATENCY=1 asks for the low-latency rate control, which
++	 * returns each frame in a few ms instead of holding it in the encoder pipeline. */
++	CFMutableDictionaryRef spec = nullptr;
++	{
++		// NOLINTNEXTLINE(concurrency-mt-unsafe)
++		const char *ll = getenv("FREERDP_VT_LOW_LATENCY");
++		if (ll && (strcmp(ll, "1") == 0))
++		{
++			if (__builtin_available(macOS 11.3, iOS 14.5, tvOS 14.5, *))
++			{
++				spec = CFDictionaryCreateMutable(kCFAllocatorDefault, 0,
++				                                 &kCFTypeDictionaryKeyCallBacks,
++				                                 &kCFTypeDictionaryValueCallBacks);
++				if (spec)
++					CFDictionarySetValue(spec,
++					                     kVTVideoEncoderSpecification_EnableLowLatencyRateControl,
++					                     kCFBooleanTrue);
++			}
++		}
++	}
+ 	OSStatus status = VTCompressionSessionCreate(
+-	    kCFAllocatorDefault, (int32_t)width, (int32_t)height, kCMVideoCodecType_H264, nullptr,
++	    kCFAllocatorDefault, (int32_t)width, (int32_t)height, kCMVideoCodecType_H264, spec,
+ 	    source, kCFAllocatorDefault, videotoolbox_encoder_output, enc, &enc->session);
++	const BOOL lowLatency = (spec != nullptr);
++	if (spec)
++		CFRelease(spec);
+ 	if (status != noErr)
+ 	{
+ 		char *str = osstatus2str(status);
+@@ -955,10 +978,10 @@ static BOOL videotoolbox_encoder_create(H264_CONTEXT *h264, H264_CONTEXT_VT_ENCO
+ 	enc->frameIndex = 0;
+ 	WLog_Print(
+ 	    h264->log, WLOG_DEBUG,
+-	    "VideoToolbox H.264 encoder: %" PRIu32 "x%" PRIu32 " at %" PRIu32 " fps, %s, hardware %s",
++	    "VideoToolbox H.264 encoder: %" PRIu32 "x%" PRIu32 " at %" PRIu32 " fps, %s, hardware %s%s",
+ 	    width, height, frameRate,
+ 	    (h264->RateControlMode == H264_RATECONTROL_CQP) ? "constant QP" : "variable bit rate",
+-	    hardware ? "yes" : "no");
++	    hardware ? "yes" : "no", lowLatency ? ", low-latency rate control" : "");
+ 	rc = TRUE;
+ 
+ fail:
+diff --git a/server/shadow/Sample/sample_shadow.c b/server/shadow/Sample/sample_shadow.c
+index 4efa6f1..941282e 100644
+--- a/server/shadow/Sample/sample_shadow.c
++++ b/server/shadow/Sample/sample_shadow.c
+@@ -17,71 +17,618 @@
+  * limitations under the License.
+  */
+ 
++/* Naru test bench: the "Sample" shadow subsystem renders a synthetic, machine-readable test
++ * pattern instead of capturing a screen, so the shadow server's graphics pipeline (AVC420,
++ * AVC444, progressive, RemoteFX, planar), UDP multitransport, Display Control and rdpsnd can
++ * be measured headless and without screen-recording permission.
++ *
++ * Environment (set by scripts/test-gfx-server.sh):
++ *   SHADOW_PATTERN_SIZE=WxH    initial surface size (default 1920x1080)
++ *   SHADOW_PATTERN_FPS=N       frames rendered per second, 1..240 (default 60)
++ *   SHADOW_PATTERN_MOTION=bar  bar|small|full: "full" also animates the whole background;
++ *                              "small" keeps the bar 64 px tall and inside x < 1024, so the
++ *                              shadow server's per-frame update box (it encodes the extents of
++ *                              the invalid region) stays ~1024x256 at any desktop size
++ *   SHADOW_PATTERN_AUDIO=1     a 440 Hz rdpsnd test tone (48 kHz stereo PCM)
++ *   SHADOW_PATTERN_STATS=N     log render statistics every N seconds (default 5, 0 = off)
++ *
++ * Layout (all cells 16x16 px, white = 1, black = 0, most significant bit left):
++ *   y   0.. 47  rows A,B,C x 32 cells: A = frame number, B = render time (low 32 bits of
++ *               CLOCK_UPTIME_RAW in microseconds, same clock as the client on this Mac),
++ *               C = A ^ B ^ 0x5A5AA5A5 (check)
++ *   y  48.. 95  rows D,E,F: D = last pointer x << 16 | y, E = key presses << 16 | clicks,
++ *               F = D ^ E ^ 0xA5A55A5A (check)
++ *   y 112..175  8 flat colour patches, 64x64 each, x = 0, 64, ... (see sample_patches)
++ *   x 576..831, y 0..127   chroma test: 1 px red/blue columns (top half) and a 1 px
++ *               red/green checkerboard (bottom half)
++ *   x 848..975, y 0..127   input toggle patch: yellow, cyan after each key press / click
++ *   y 192..H    a 16 px white bar moving 8 px per frame, and a 24x24 magenta square that
++ *               follows the pointer
++ */
++
++#include <stdlib.h>
++#include <string.h>
++#include <math.h>
++#include <time.h>
++
+ #include <winpr/crt.h>
+ #include <winpr/synch.h>
++#include <winpr/thread.h>
+ #include <winpr/sysinfo.h>
++#include <winpr/collections.h>
+ 
+ #include <freerdp/log.h>
++#include <freerdp/input.h>
+ #include <freerdp/codec/color.h>
+ #include <freerdp/codec/region.h>
++#include <freerdp/codec/audio.h>
+ #include <freerdp/server/server-common.h>
+ 
+ #include "sample_shadow.h"
+ 
+-#define TAG SERVER_TAG("shadow.sample")
++#define TAG SERVER_TAG("shadow.pattern")
++
++#define SAMPLE_AUDIO_RATE 48000
++#define SAMPLE_AUDIO_CHANNELS 2
++#define SAMPLE_MSG_RESIZE 0x5A01
++#define CELL 16
++#define BAR_Y 192
++#define BAR_W 16
++#define SPRITE 24
++
++static const AUDIO_FORMAT sample_audio_format = { WAVE_FORMAT_PCM, SAMPLE_AUDIO_CHANNELS,
++	                                              SAMPLE_AUDIO_RATE,
++	                                              SAMPLE_AUDIO_RATE * SAMPLE_AUDIO_CHANNELS * 2,
++	                                              SAMPLE_AUDIO_CHANNELS * 2, 16, 0, nullptr };
++
++/* the colour patches, also known to the bench client */
++static const BYTE sample_patches[8][3] = { { 255, 0, 0 },     { 0, 255, 0 },   { 0, 0, 255 },
++	                                       { 255, 255, 255 }, { 0, 0, 0 },     { 128, 128, 128 },
++	                                       { 255, 255, 0 },   { 200, 100, 50 } };
++
++static UINT64 sample_now_us(void)
++{
++#if defined(__APPLE__)
++	return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000ull;
++#else
++	struct timespec ts = WINPR_C_ARRAY_INIT;
++	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
++	return (UINT64)ts.tv_sec * 1000000ull + (UINT64)ts.tv_nsec / 1000ull;
++#endif
++}
++
++static void sample_size(UINT32* width, UINT32* height)
++{
++	*width = 1920;
++	*height = 1080;
++	// NOLINTNEXTLINE(concurrency-mt-unsafe)
++	const char* env = getenv("SHADOW_PATTERN_SIZE");
++	if (env)
++	{
++		unsigned w = 0;
++		unsigned h = 0;
++		if ((sscanf(env, "%ux%u", &w, &h) == 2) && (w >= 1024) && (h >= 384) && (w <= 8192) &&
++		    (h <= 8192))
++		{
++			*width = w & ~1u;
++			*height = h & ~1u;
++		}
++		else
++			WLog_WARN(TAG, "SHADOW_PATTERN_SIZE=%s ignored (1024x384 .. 8192x8192)", env);
++	}
++}
++
++static void sample_set_monitor(rdpShadowSubsystem* subsystem, UINT32 width, UINT32 height)
++{
++	subsystem->numMonitors = 1;
++	subsystem->selectedMonitor = 0;
++	subsystem->monitors[0].left = 0;
++	subsystem->monitors[0].top = 0;
++	subsystem->monitors[0].right = (INT32)width - 1;
++	subsystem->monitors[0].bottom = (INT32)height - 1;
++	subsystem->monitors[0].flags = 1;
++	subsystem->virtualScreen = subsystem->monitors[0];
++}
++
++/* ---- input: recorded here, shown by the render thread ------------------------------- */
+ 
+ WINPR_ATTR_NODISCARD
+ static BOOL sample_shadow_input_synchronize_event(WINPR_ATTR_UNUSED rdpShadowSubsystem* subsystem,
+                                                   WINPR_ATTR_UNUSED rdpShadowClient* client,
+                                                   WINPR_ATTR_UNUSED UINT32 flags)
+ {
+-	WLog_WARN(TAG, "TODO: Implement!");
+ 	return TRUE;
+ }
+ 
++static void sample_key(rdpShadowSubsystem* subsystem, UINT16 flags)
++{
++	sampleShadowSubsystem* s = (sampleShadowSubsystem*)subsystem;
++	if ((flags & KBD_FLAGS_RELEASE) == 0)
++		(void)__atomic_add_fetch(&s->keys, 1, __ATOMIC_SEQ_CST);
++}
++
+ WINPR_ATTR_NODISCARD
+-static BOOL sample_shadow_input_keyboard_event(WINPR_ATTR_UNUSED rdpShadowSubsystem* subsystem,
++static BOOL sample_shadow_input_keyboard_event(rdpShadowSubsystem* subsystem,
+                                                WINPR_ATTR_UNUSED rdpShadowClient* client,
+-                                               WINPR_ATTR_UNUSED UINT16 flags,
+-                                               WINPR_ATTR_UNUSED UINT8 code)
++                                               UINT16 flags, WINPR_ATTR_UNUSED UINT8 code)
+ {
+-	WLog_WARN(TAG, "TODO: Implement!");
++	sample_key(subsystem, flags);
+ 	return TRUE;
+ }
+ 
+ WINPR_ATTR_NODISCARD
+-static BOOL sample_shadow_input_unicode_keyboard_event(
+-    WINPR_ATTR_UNUSED rdpShadowSubsystem* subsystem, WINPR_ATTR_UNUSED rdpShadowClient* client,
+-    WINPR_ATTR_UNUSED UINT16 flags, WINPR_ATTR_UNUSED UINT16 code)
++static BOOL sample_shadow_input_unicode_keyboard_event(rdpShadowSubsystem* subsystem,
++                                                       WINPR_ATTR_UNUSED rdpShadowClient* client,
++                                                       UINT16 flags,
++                                                       WINPR_ATTR_UNUSED UINT16 code)
+ {
+-	WLog_WARN(TAG, "TODO: Implement!");
++	sample_key(subsystem, flags);
+ 	return TRUE;
+ }
+ 
++static void sample_pointer(rdpShadowSubsystem* subsystem, UINT16 x, UINT16 y, BOOL click)
++{
++	sampleShadowSubsystem* s = (sampleShadowSubsystem*)subsystem;
++	__atomic_store_n(&s->pointer, ((UINT32)x << 16) | y, __ATOMIC_SEQ_CST);
++	if (click)
++		(void)__atomic_add_fetch(&s->clicks, 1, __ATOMIC_SEQ_CST);
++}
++
+ WINPR_ATTR_NODISCARD
+-static BOOL sample_shadow_input_mouse_event(WINPR_ATTR_UNUSED rdpShadowSubsystem* subsystem,
++static BOOL sample_shadow_input_mouse_event(rdpShadowSubsystem* subsystem,
+                                             WINPR_ATTR_UNUSED rdpShadowClient* client,
+-                                            WINPR_ATTR_UNUSED UINT16 flags,
+-                                            WINPR_ATTR_UNUSED UINT16 x, WINPR_ATTR_UNUSED UINT16 y)
++                                            UINT16 flags, UINT16 x, UINT16 y)
+ {
+-	WLog_WARN(TAG, "TODO: Implement!");
++	if (flags & (PTR_FLAGS_WHEEL | PTR_FLAGS_HWHEEL))
++		return TRUE; /* x and y are not a position */
++	sample_pointer(subsystem, x, y, (flags & PTR_FLAGS_DOWN) != 0);
+ 	return TRUE;
+ }
+ 
+ WINPR_ATTR_NODISCARD
+-static BOOL sample_shadow_input_extended_mouse_event(
+-    WINPR_ATTR_UNUSED rdpShadowSubsystem* subsystem, WINPR_ATTR_UNUSED rdpShadowClient* client,
+-    WINPR_ATTR_UNUSED UINT16 flags, WINPR_ATTR_UNUSED UINT16 x, WINPR_ATTR_UNUSED UINT16 y)
++static BOOL sample_shadow_input_extended_mouse_event(rdpShadowSubsystem* subsystem,
++                                                     WINPR_ATTR_UNUSED rdpShadowClient* client,
++                                                     UINT16 flags, UINT16 x, UINT16 y)
+ {
+-	WLog_WARN(TAG, "TODO: Implement!");
++	sample_pointer(subsystem, x, y, (flags & PTR_XFLAGS_DOWN) != 0);
+ 	return TRUE;
+ }
+ 
++/* Display Control: the render thread applies the size between two frames */
++WINPR_ATTR_NODISCARD
++static BOOL sample_shadow_client_resize(rdpShadowSubsystem* subsystem,
++                                        WINPR_ATTR_UNUSED rdpShadowClient* client, UINT32 width,
++                                        UINT32 height)
++{
++	if ((width < 1024) || (height < 384) || (width > 8192) || (height > 8192))
++	{
++		WLog_WARN(TAG, "resize to %" PRIu32 "x%" PRIu32 " refused (1024x384 .. 8192x8192)",
++		          width, height);
++		return FALSE;
++	}
++	WLog_INFO(TAG, "the client asks for %" PRIu32 "x%" PRIu32, width, height);
++	const UINT32 packed = ((width & ~1u) << 16) | (height & ~1u);
++	return MessageQueue_Post(subsystem->MsgPipe->In, nullptr, SAMPLE_MSG_RESIZE,
++	                         (void*)(UINT_PTR)packed, nullptr);
++}
++
+ WINPR_ATTR_NODISCARD
+-static UINT32 sample_shadow_enum_monitors(WINPR_ATTR_UNUSED MONITOR_DEF* monitors,
+-                                          WINPR_ATTR_UNUSED UINT32 maxMonitors)
++static UINT32 sample_shadow_enum_monitors(MONITOR_DEF* monitors, UINT32 maxMonitors)
++{
++	if (!monitors || (maxMonitors < 1))
++		return 0;
++	UINT32 width = 0;
++	UINT32 height = 0;
++	sample_size(&width, &height);
++	monitors[0].left = 0;
++	monitors[0].top = 0;
++	monitors[0].right = (INT32)width - 1;
++	monitors[0].bottom = (INT32)height - 1;
++	monitors[0].flags = 1;
++	return 1;
++}
++
++/* ---- drawing -------------------------------------------------------------------------- */
++
++static inline void sample_put(rdpShadowSurface* surface, UINT32 x, UINT32 y, BYTE r, BYTE g,
++                              BYTE b)
++{
++	if ((x >= surface->width) || (y >= surface->height))
++		return;
++	BYTE* p = &surface->data[(size_t)y * surface->scanline + (size_t)x * 4];
++	(void)FreeRDPWriteColor(p, surface->format, FreeRDPGetColor(surface->format, r, g, b, 0xFF));
++}
++
++static void sample_fill(rdpShadowSurface* surface, UINT32 x, UINT32 y, UINT32 w, UINT32 h, BYTE r,
++                        BYTE g, BYTE b)
++{
++	if ((x >= surface->width) || (y >= surface->height))
++		return;
++	if (x + w > surface->width)
++		w = surface->width - x;
++	if (y + h > surface->height)
++		h = surface->height - y;
++	const UINT32 color = FreeRDPGetColor(surface->format, r, g, b, 0xFF);
++	for (UINT32 yy = 0; yy < h; yy++)
++	{
++		BYTE* line = &surface->data[(size_t)(y + yy) * surface->scanline + (size_t)x * 4];
++		for (UINT32 xx = 0; xx < w; xx++)
++			(void)FreeRDPWriteColor(&line[(size_t)xx * 4], surface->format, color);
++	}
++}
++
++/* the background of the motion area: static grey, or a moving gradient ("full") */
++static void sample_motion_background(rdpShadowSurface* surface, UINT32 x0, UINT32 y0, UINT32 w,
++                                     UINT32 h, BOOL full, UINT64 frame)
++{
++	if (!full)
++	{
++		sample_fill(surface, x0, y0, w, h, 0x40, 0x40, 0x40);
++		return;
++	}
++	const UINT32 phase = (UINT32)(frame * 4);
++	for (UINT32 y = y0; (y < y0 + h) && (y < surface->height); y++)
++	{
++		for (UINT32 x = x0; (x < x0 + w) && (x < surface->width); x++)
++		{
++			const BYTE r = (BYTE)(((x + phase) * 255) / surface->width);
++			const BYTE g = (BYTE)((y * 255) / surface->height);
++			const BYTE b = (BYTE)((((x + phase) / 32 + y / 32) & 1) ? 0x60 : 0x20);
++			sample_put(surface, x, y, r, g, b);
++		}
++	}
++}
++
++static void sample_static(rdpShadowSurface* surface)
++{
++	sample_fill(surface, 0, 0, surface->width, surface->height, 0x40, 0x40, 0x40);
++	for (UINT32 i = 0; i < 8; i++)
++		sample_fill(surface, i * 64, 112, 64, 64, sample_patches[i][0], sample_patches[i][1],
++		            sample_patches[i][2]);
++	/* chroma: 1 px columns red / blue, then a 1 px red / green checkerboard */
++	for (UINT32 y = 0; y < 128; y++)
++	{
++		for (UINT32 x = 0; x < 256; x++)
++		{
++			if (y < 64)
++			{
++				if (x & 1)
++					sample_put(surface, 576 + x, y, 0, 0, 255);
++				else
++					sample_put(surface, 576 + x, y, 255, 0, 0);
++			}
++			else
++			{
++				if ((x + y) & 1)
++					sample_put(surface, 576 + x, y, 0, 255, 0);
++				else
++					sample_put(surface, 576 + x, y, 255, 0, 0);
++			}
++		}
++	}
++}
++
++static void sample_row(rdpShadowSurface* surface, UINT32 row, UINT32 value)
++{
++	for (UINT32 bit = 0; bit < 32; bit++)
++	{
++		const BOOL one = (value >> (31 - bit)) & 1;
++		const BYTE v = one ? 0xFF : 0x00;
++		sample_fill(surface, bit * CELL, row * CELL, CELL, CELL, v, v, v);
++	}
++}
++
++static void sample_rect_union(RECTANGLE_16* dst, UINT32 x, UINT32 y, UINT32 w, UINT32 h,
++                              const rdpShadowSurface* surface)
++{
++	if ((x >= surface->width) || (y >= surface->height))
++		return;
++	const UINT16 r = (UINT16)MIN(x + w, surface->width);
++	const UINT16 b = (UINT16)MIN(y + h, surface->height);
++	if (dst->right == 0)
++	{
++		*dst = (RECTANGLE_16){ (UINT16)x, (UINT16)y, r, b };
++		return;
++	}
++	dst->left = MIN(dst->left, (UINT16)x);
++	dst->top = MIN(dst->top, (UINT16)y);
++	dst->right = MAX(dst->right, r);
++	dst->bottom = MAX(dst->bottom, b);
++}
++
++/* ---- audio ---------------------------------------------------------------------------- */
++
++static void sample_audio_msg_free(WINPR_ATTR_UNUSED UINT32 id, SHADOW_MSG_OUT* msg)
++{
++	SHADOW_MSG_OUT_AUDIO_OUT_SAMPLES* samples = (SHADOW_MSG_OUT_AUDIO_OUT_SAMPLES*)msg;
++	if (samples)
++		free(samples->buf);
++	free(samples);
++}
++
++static void sample_audio_post(sampleShadowSubsystem* subsystem, UINT64 first, size_t frames)
+ {
+-	WLog_WARN(TAG, "TODO: Implement!");
++	rdpShadowServer* server = subsystem->base.server;
++	if (!server || !server->clients || (frames == 0))
++		return;
++	SHADOW_MSG_OUT_AUDIO_OUT_SAMPLES* msg = calloc(1, sizeof(SHADOW_MSG_OUT_AUDIO_OUT_SAMPLES));
++	if (!msg)
++		return;
++	INT16* buf = calloc(frames, SAMPLE_AUDIO_CHANNELS * 2);
++	if (!buf)
++	{
++		free(msg);
++		return;
++	}
++	for (size_t i = 0; i < frames; i++)
++	{
++		const double t = (double)(first + i) / SAMPLE_AUDIO_RATE;
++		const INT16 v = (INT16)(3000.0 * sin(2.0 * M_PI * 440.0 * t));
++		buf[2 * i] = v;
++		buf[2 * i + 1] = v;
++	}
++	msg->buf = (BYTE*)buf;
++	msg->common.Free = sample_audio_msg_free;
++	msg->audio_format = &sample_audio_format;
++	msg->nFrames = frames;
++	msg->wTimestamp = (UINT16)(GetTickCount64() & 0xFFFF);
++	(void)shadow_client_boardcast_msg(server, nullptr, SHADOW_MSG_OUT_AUDIO_OUT_SAMPLES_ID,
++	                                  &msg->common, nullptr);
++}
++
++/* ---- render thread -------------------------------------------------------------------- */
++
++static int sample_cmp_u64(const void* a, const void* b)
++{
++	const UINT64 x = *(const UINT64*)a;
++	const UINT64 y = *(const UINT64*)b;
++	return (x > y) - (x < y);
++}
++
++static void sample_apply_resize(sampleShadowSubsystem* subsystem, UINT32 packed)
++{
++	rdpShadowServer* server = subsystem->base.server;
++	const UINT32 width = packed >> 16;
++	const UINT32 height = packed & 0xFFFF;
++	if ((server->surface->width == width) && (server->surface->height == height))
++		return;
++	sample_set_monitor(&subsystem->base, width, height);
++	if (!shadow_screen_resize(server->screen))
++		WLog_ERR(TAG, "the surface could not take %" PRIu32 "x%" PRIu32, width, height);
++	else
++		WLog_INFO(TAG, "surface resized to %" PRIu32 "x%" PRIu32, width, height);
++}
++
++static DWORD WINAPI sample_shadow_thread(LPVOID arg)
++{
++	sampleShadowSubsystem* subsystem = arg;
++	rdpShadowServer* server = subsystem->base.server;
++
++	UINT32 fps = 60;
++	// NOLINTBEGIN(concurrency-mt-unsafe)
++	const char* env = getenv("SHADOW_PATTERN_FPS");
++	if (env && (atoi(env) > 0) && (atoi(env) <= 240))
++		fps = (UINT32)atoi(env);
++	env = getenv("SHADOW_PATTERN_MOTION");
++	const BOOL full = env && (strcmp(env, "full") == 0);
++	const BOOL small = env && (strcmp(env, "small") == 0);
++	env = getenv("SHADOW_PATTERN_AUDIO");
++	const BOOL audio = env && (atoi(env) != 0);
++	UINT32 statsEvery = 5;
++	env = getenv("SHADOW_PATTERN_STATS");
++	if (env)
++		statsEvery = (UINT32)atoi(env);
++	// NOLINTEND(concurrency-mt-unsafe)
++	subsystem->base.captureFrameRate = fps;
++	server->h264FrameRate = fps; /* the encoder's expected frame rate */
++
++	const UINT64 period = 1000000ull / fps;
++	UINT64 due = sample_now_us();
++	UINT64 frame = 0;
++	BOOL repaint = TRUE;
++	UINT32 lastPointer = 0;
++	UINT32 shownToggles = 0;
++	UINT32 barX = 0;
++	UINT64 audioStart = 0;
++	UINT64 audioFrames = 0;
++
++	/* statistics: publish time = all clients encoded and sent the frame */
++	UINT64 statsStart = sample_now_us();
++	UINT64 statsFrames = 0;
++	UINT64 statsLate = 0;
++	UINT64 publish[2048];
++	size_t npublish = 0;
++
++	WLog_INFO(TAG, "test pattern %" PRIu32 "x%" PRIu32 " at %" PRIu32 " fps, motion %s%s",
++	          (UINT32)server->surface->width, (UINT32)server->surface->height, fps,
++	          full ? "full" : (small ? "small" : "bar"), audio ? ", 440 Hz tone" : "");
++
++	while (WaitForSingleObject(subsystem->stopEvent, 0) != WAIT_OBJECT_0)
++	{
++		due += period;
++		const UINT64 now = sample_now_us();
++		if (due > now)
++		{
++			const DWORD ms = (DWORD)((due - now) / 1000ull);
++			if (ms > 0)
++			{
++				if (WaitForSingleObject(subsystem->stopEvent, ms) == WAIT_OBJECT_0)
++					break;
++			}
++			while (sample_now_us() < due)
++				; /* the last part of a millisecond */
++		}
++		else if (now - due > period)
++		{
++			/* the clients took longer than a frame: no burst to catch up */
++			statsLate++;
++			due = now;
++		}
++
++		wMessage message = WINPR_C_ARRAY_INIT;
++		while (MessageQueue_Peek(subsystem->base.MsgPipe->In, &message, TRUE))
++		{
++			if (message.id == WMQ_QUIT)
++				goto out;
++			if (message.id == SAMPLE_MSG_RESIZE)
++			{
++				EnterCriticalSection(&server->surface->lock);
++				sample_apply_resize(subsystem, (UINT32)(UINT_PTR)message.wParam);
++				LeaveCriticalSection(&server->surface->lock);
++				repaint = TRUE;
++			}
++			if (message.Free)
++				message.Free(&message);
++		}
++
++		ArrayList_Lock(server->clients);
++		const BOOL clients = ArrayList_Count(server->clients) > 0;
++		ArrayList_Unlock(server->clients);
++		if (!clients)
++		{
++			repaint = TRUE;
++			audioStart = 0;
++			statsStart = sample_now_us();
++			statsFrames = 0;
++			statsLate = 0;
++			npublish = 0;
++			continue;
++		}
++
++		rdpShadowSurface* surface = server->surface;
++		frame++;
++		RECTANGLE_16 dirty = WINPR_C_ARRAY_INIT;
++		EnterCriticalSection(&surface->lock);
++		UINT32 motionH = (surface->height > BAR_Y) ? surface->height - BAR_Y : 0;
++		if (small && (motionH > 64))
++			motionH = 64;
++		const BOOL repainted = repaint;
++		if (repaint)
++		{
++			sample_static(surface);
++			sample_rect_union(&dirty, 0, 0, surface->width, surface->height, surface);
++			repaint = FALSE;
++		}
++
++		/* motion area: restore the bar and the sprite, then draw them at their new place */
++		const UINT32 pointer = __atomic_load_n(&subsystem->pointer, __ATOMIC_SEQ_CST);
++		if (full)
++		{
++			sample_motion_background(surface, 0, BAR_Y, surface->width, motionH, TRUE, frame);
++			sample_rect_union(&dirty, 0, BAR_Y, surface->width, motionH, surface);
++		}
++		else
++		{
++			sample_motion_background(surface, barX, BAR_Y, BAR_W, motionH, FALSE, frame);
++			sample_rect_union(&dirty, barX, BAR_Y, BAR_W, motionH, surface);
++			const UINT32 px = lastPointer >> 16;
++			const UINT32 py = lastPointer & 0xFFFF;
++			if (py >= BAR_Y)
++			{
++				sample_motion_background(surface, px, py, SPRITE, SPRITE, FALSE, frame);
++				sample_rect_union(&dirty, px, py, SPRITE, SPRITE, surface);
++			}
++		}
++		barX = (UINT32)((frame * 8) % ((small ? MIN(1024u, surface->width) : surface->width) - BAR_W));
++		sample_fill(surface, barX, BAR_Y, BAR_W, motionH, 0xFF, 0xFF, 0xFF);
++		sample_rect_union(&dirty, barX, BAR_Y, BAR_W, motionH, surface);
++		{
++			const UINT32 px = pointer >> 16;
++			const UINT32 py = pointer & 0xFFFF;
++			if (py >= BAR_Y)
++			{
++				sample_fill(surface, px, py, SPRITE, SPRITE, 0xFF, 0x00, 0xFF);
++				sample_rect_union(&dirty, px, py, SPRITE, SPRITE, surface);
++			}
++		}
++		lastPointer = pointer;
++
++		/* input toggle patch */
++		const UINT32 keys = __atomic_load_n(&subsystem->keys, __ATOMIC_SEQ_CST);
++		const UINT32 clicks = __atomic_load_n(&subsystem->clicks, __ATOMIC_SEQ_CST);
++		if (((keys + clicks) != shownToggles) || repainted)
++		{
++			shownToggles = keys + clicks;
++			if (shownToggles & 1)
++				sample_fill(surface, 848, 0, 128, 128, 0x00, 0xFF, 0xFF);
++			else
++				sample_fill(surface, 848, 0, 128, 128, 0xFF, 0xFF, 0x00);
++			sample_rect_union(&dirty, 848, 0, 128, 128, surface);
++		}
++
++		/* the code rows, last: the time is the time the frame left the renderer */
++		const UINT32 inputD = pointer;
++		const UINT32 inputE = ((keys & 0xFFFF) << 16) | (clicks & 0xFFFF);
++		sample_row(surface, 3, inputD);
++		sample_row(surface, 4, inputE);
++		sample_row(surface, 5, inputD ^ inputE ^ 0xA5A55A5Au);
++		const UINT32 fA = (UINT32)frame;
++		const UINT64 renderedAt = sample_now_us();
++		const UINT32 fB = (UINT32)renderedAt;
++		sample_row(surface, 0, fA);
++		sample_row(surface, 1, fB);
++		sample_row(surface, 2, fA ^ fB ^ 0x5A5AA5A5u);
++		sample_rect_union(&dirty, 0, 0, 32 * CELL, 6 * CELL, surface);
++
++		(void)region16_union_rect(&surface->invalidRegion, &surface->invalidRegion, &dirty);
++		LeaveCriticalSection(&surface->lock);
++
++		ArrayList_Lock(server->clients);
++		if (ArrayList_Count(server->clients) > 0)
++			shadow_subsystem_frame_update(&subsystem->base);
++		ArrayList_Unlock(server->clients);
++		const UINT64 published = sample_now_us();
++
++		EnterCriticalSection(&surface->lock);
++		region16_clear(&surface->invalidRegion);
++		LeaveCriticalSection(&surface->lock);
++
++		if (npublish < ARRAYSIZE(publish))
++			publish[npublish++] = published - renderedAt;
++		statsFrames++;
++		if (statsEvery && (published - statsStart >= statsEvery * 1000000ull))
++		{
++			qsort(publish, npublish, sizeof(publish[0]), sample_cmp_u64);
++			UINT64 sum = 0;
++			for (size_t i = 0; i < npublish; i++)
++				sum += publish[i];
++			const double secs = (double)(published - statsStart) / 1e6;
++			WLog_INFO(TAG,
++			          "stats: %" PRIu64 " frames in %.2f s = %.1f fps rendered (target %" PRIu32
++			          "), %" PRIu64 " late, encode+send per frame: mean %.2f ms p50 %.2f p95 %.2f "
++			          "max %.2f ms, last frame %" PRIu32 ", %" PRIu32 "x%" PRIu32,
++			          statsFrames, secs, (double)statsFrames / secs, fps, statsLate,
++			          npublish ? (double)sum / (double)npublish / 1000.0 : 0.0,
++			          npublish ? (double)publish[npublish / 2] / 1000.0 : 0.0,
++			          npublish ? (double)publish[(npublish * 95) / 100] / 1000.0 : 0.0,
++			          npublish ? (double)publish[npublish - 1] / 1000.0 : 0.0, fA,
++			          (UINT32)surface->width, (UINT32)surface->height);
++			statsStart = published;
++			statsFrames = 0;
++			statsLate = 0;
++			npublish = 0;
++		}
++
++		if (audio)
++		{
++			if (audioStart == 0)
++			{
++				audioStart = published;
++				audioFrames = 0;
++			}
++			const UINT64 want = (published - audioStart) * SAMPLE_AUDIO_RATE / 1000000ull;
++			if (want > audioFrames + SAMPLE_AUDIO_RATE / 50)
++			{
++				size_t n = (size_t)(want - audioFrames);
++				if (n > SAMPLE_AUDIO_RATE / 5)
++					n = SAMPLE_AUDIO_RATE / 5;
++				sample_audio_post(subsystem, audioFrames, n);
++				audioFrames += n;
++			}
++		}
++	}
++out:
++	ExitThread(0);
+ 	return 0;
+ }
+ 
+@@ -91,16 +638,19 @@ static int sample_shadow_subsystem_init(rdpShadowSubsystem* arg)
+ 	sampleShadowSubsystem* subsystem = (sampleShadowSubsystem*)arg;
+ 	WINPR_ASSERT(subsystem);
+ 
+-	subsystem->base.numMonitors = sample_shadow_enum_monitors(subsystem->base.monitors, 16);
+-
+-	WLog_WARN(TAG, "TODO: Implement!");
+-
+-	MONITOR_DEF* virtualScreen = &(subsystem->base.virtualScreen);
+-	virtualScreen->left = 0;
+-	virtualScreen->top = 0;
+-	virtualScreen->right = 0;
+-	virtualScreen->bottom = 0;
+-	virtualScreen->flags = 1;
++	UINT32 width = 0;
++	UINT32 height = 0;
++	sample_size(&width, &height);
++	sample_set_monitor(&subsystem->base, width, height);
++	subsystem->base.ClientResize = sample_shadow_client_resize;
++
++	AUDIO_FORMAT* formats = audio_formats_new(1);
++	if (formats)
++	{
++		formats[0] = sample_audio_format;
++		subsystem->base.rdpsndFormats = formats;
++		subsystem->base.nRdpsndFormats = 1;
++	}
+ 	return 1;
+ }
+ 
+@@ -112,7 +662,9 @@ static int sample_shadow_subsystem_uninit(rdpShadowSubsystem* arg)
+ 	if (!subsystem)
+ 		return -1;
+ 
+-	WLog_WARN(TAG, "TODO: Implement!");
++	audio_formats_free(subsystem->base.rdpsndFormats, subsystem->base.nRdpsndFormats);
++	subsystem->base.rdpsndFormats = nullptr;
++	subsystem->base.nRdpsndFormats = 0;
+ 	return 1;
+ }
+ 
+@@ -124,8 +676,12 @@ static int sample_shadow_subsystem_start(rdpShadowSubsystem* arg)
+ 	if (!subsystem)
+ 		return -1;
+ 
+-	WLog_WARN(TAG, "TODO: Implement!");
+-
++	subsystem->stopEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr);
++	if (!subsystem->stopEvent)
++		return -1;
++	subsystem->thread = CreateThread(nullptr, 0, sample_shadow_thread, subsystem, 0, nullptr);
++	if (!subsystem->thread)
++		return -1;
+ 	return 1;
+ }
+ 
+@@ -137,8 +693,18 @@ static int sample_shadow_subsystem_stop(rdpShadowSubsystem* arg)
+ 	if (!subsystem)
+ 		return -1;
+ 
+-	WLog_WARN(TAG, "TODO: Implement!");
+-
++	if (subsystem->thread)
++	{
++		(void)SetEvent(subsystem->stopEvent);
++		(void)WaitForSingleObject(subsystem->thread, INFINITE);
++		(void)CloseHandle(subsystem->thread);
++		subsystem->thread = nullptr;
++	}
++	if (subsystem->stopEvent)
++	{
++		(void)CloseHandle(subsystem->stopEvent);
++		subsystem->stopEvent = nullptr;
++	}
+ 	return 1;
+ }
+ 
+@@ -149,7 +715,7 @@ static void sample_shadow_subsystem_free(rdpShadowSubsystem* arg)
+ 	if (!subsystem)
+ 		return;
+ 
+-	sample_shadow_subsystem_uninit(arg);
++	(void)sample_shadow_subsystem_uninit(arg);
+ 	free(subsystem);
+ }
+ 
+diff --git a/server/shadow/Sample/sample_shadow.h b/server/shadow/Sample/sample_shadow.h
+index b41f9dd..cc03f07 100644
+--- a/server/shadow/Sample/sample_shadow.h
++++ b/server/shadow/Sample/sample_shadow.h
+@@ -32,7 +32,11 @@ extern "C"
+ 	{
+ 		rdpShadowSubsystem base;
+ 
+-		/* Additional platform specific stuff goes here */
++		HANDLE thread;
++		HANDLE stopEvent;
++		UINT32 pointer; /* x << 16 | y, last pointer position from a client */
++		UINT32 keys;    /* key presses */
++		UINT32 clicks;  /* mouse button presses */
+ 	};
+ 
+ 	FREERDP_API WINPR_ATTR_NODISCARD const char* ShadowSubsystemName(void);

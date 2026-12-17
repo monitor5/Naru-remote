@@ -1,0 +1,348 @@
+Naru patch 0014: Progressive / RemoteFX tile decode without the WinPR pool's shared lock (Apple).
+
+Upstream submits one WinPR thread-pool work item per 64x64 tile; each worker signals one shared
+CountdownEvent lock and the graphics thread blocks on it while submitting (same bottleneck patch
+0004 removed from yuv.c). On Apple platforms the prepared tiles now run as one dispatch_apply_f
+batch (no per-item allocation, no shared lock); batches of <= 4 tiles run on the calling thread.
+Other platforms keep the WinPR pool. Progressive batches that name the same surface tile twice
+run in order (upstream raced on them). RemoteFX tile decode takes its scratch buffers from the stack instead of the context's
+synchronised BufferPool (four lock round trips per tile, the next contention point once the
+pool lock was gone). Output is unchanged (each tile decodes into its own buffer).
+
+diff --git a/libfreerdp/codec/progressive.c b/libfreerdp/codec/progressive.c
+index 83b6dee..9821b10 100644
+--- a/libfreerdp/codec/progressive.c
++++ b/libfreerdp/codec/progressive.c
+@@ -41,6 +41,15 @@
+ #include "rfx_types.h"
+ #include "progressive.h"
+ 
++#if defined(__APPLE__)
++#include <dispatch/dispatch.h>
++#endif
++
++/* Tile batches up to this many tiles are decoded on the calling thread: handing a few 64x64
++ * tiles to worker threads costs more than decoding them (desktop-like updates are mostly a
++ * handful of tiles). */
++#define PROGRESSIVE_INLINE_TILES 4
++
+ #define TAG FREERDP_TAG("codec.progressive")
+ 
+ typedef struct
+@@ -1738,6 +1747,95 @@ static void CALLBACK progressive_process_tiles_tile_work_callback(PTP_CALLBACK_I
+ 	}
+ }
+ 
++static void progressive_tile_job(void* ctx, size_t index)
++{
++	PROGRESSIVE_TILE_PROCESS_WORK_PARAM* params = ctx;
++	progressive_process_tiles_tile_work_callback(nullptr, &params[index], nullptr);
++}
++
++/* TRUE if two entries of the batch refer to the same surface tile (a server may repeat a tile in
++ * one region; the second entry overwrote the first one's block pointers in
++ * progressive_surface_tile_replace, so both would decode into the same tile buffer). */
++static BOOL progressive_tiles_have_duplicates(const PROGRESSIVE_SURFACE_CONTEXT* surface,
++                                              const PROGRESSIVE_TILE_PROCESS_WORK_PARAM* params,
++                                              UINT32 count)
++{
++	BYTE seen[2048] = WINPR_C_ARRAY_INIT; /* one bit per grid cell: up to 16384 tiles (8192x8192) */
++
++	if (!surface || (1ull * surface->gridWidth * surface->gridHeight > sizeof(seen) * 8))
++		return TRUE; /* cannot tell cheaply: treat as duplicated (decoded in order) */
++
++	for (UINT32 x = 0; x < count; x++)
++	{
++		const RFX_PROGRESSIVE_TILE* t = params[x].tile;
++		if (!t)
++			return TRUE;
++		if ((t->xIdx >= surface->gridWidth) || (t->yIdx >= surface->gridHeight))
++			return TRUE;
++		const size_t z = 1ull * t->yIdx * surface->gridWidth + t->xIdx;
++		const BYTE bit = (BYTE)(1u << (z & 7));
++		if (seen[z >> 3] & bit)
++			return TRUE;
++		seen[z >> 3] |= bit;
++	}
++	return FALSE;
++}
++
++/* Decodes the count tiles prepared in progressive->params and returns when all are done.
++ * Upstream submitted one WinPR pool item per tile; every worker then signalled the pool's single
++ * CountdownEvent lock and the graphics thread blocked on the same lock while submitting (about a
++ * third of a worker's samples and a quarter of the graphics thread's were spent waiting for it,
++ * against a few percent actually decoding). Small batches run on the calling thread, on Apple
++ * platforms the batch goes to libdispatch (dispatch_apply_f: no per-item allocation, no shared
++ * lock), elsewhere to the WinPR pool as before. Tiles write only their own 64x64 buffer, so the
++ * order does not change the output (batches with a repeated tile run in order, as without
++ * threads). */
++WINPR_ATTR_NODISCARD
++static BOOL progressive_run_tiles(PROGRESSIVE_CONTEXT* WINPR_RESTRICT progressive,
++                                  const PROGRESSIVE_SURFACE_CONTEXT* WINPR_RESTRICT surface,
++                                  UINT32 count)
++{
++	PROGRESSIVE_TILE_PROCESS_WORK_PARAM* params = progressive->params;
++
++	if (count == 0)
++		return TRUE;
++
++	if (!progressive->rfx_context->priv->UseThreads || (count <= PROGRESSIVE_INLINE_TILES) ||
++	    progressive_tiles_have_duplicates(surface, params, count))
++	{
++		for (UINT32 x = 0; x < count; x++)
++			progressive_tile_job(params, x);
++		return TRUE;
++	}
++
++#if defined(__APPLE__)
++	dispatch_apply_f(count, DISPATCH_APPLY_AUTO, params, progressive_tile_job);
++	return TRUE;
++#else
++	BOOL rc = TRUE;
++	UINT32 submitted = 0;
++	for (; submitted < count; submitted++)
++	{
++		progressive->work_objects[submitted] = CreateThreadpoolWork(
++		    progressive_process_tiles_tile_work_callback, (void*)&params[submitted], nullptr);
++		if (!progressive->work_objects[submitted])
++		{
++			WLog_Print(progressive->log, WLOG_ERROR,
++			           "Failed to create ThreadpoolWork for tile %" PRIu32, submitted);
++			rc = FALSE;
++			break;
++		}
++		SubmitThreadpoolWork(progressive->work_objects[submitted]);
++	}
++	for (UINT32 x = 0; x < submitted; x++)
++	{
++		WaitForThreadpoolWorkCallbacks(progressive->work_objects[x], FALSE);
++		CloseThreadpoolWork(progressive->work_objects[x]);
++	}
++	return rc;
++#endif
++}
++
+ static inline SSIZE_T
+ progressive_process_tiles(PROGRESSIVE_CONTEXT* WINPR_RESTRICT progressive,
+                           wStream* WINPR_RESTRICT s,
+@@ -1751,7 +1849,6 @@ progressive_process_tiles(PROGRESSIVE_CONTEXT* WINPR_RESTRICT progressive,
+ 	UINT16 blockType = 0;
+ 	UINT32 blockLen = 0;
+ 	UINT32 count = 0;
+-	UINT16 close_cnt = 0;
+ 
+ 	WINPR_ASSERT(progressive);
+ 	WINPR_ASSERT(region);
+@@ -1835,52 +1932,15 @@ progressive_process_tiles(PROGRESSIVE_CONTEXT* WINPR_RESTRICT progressive,
+ 
+ 	for (UINT32 idx = 0; idx < region->numTiles; idx++)
+ 	{
+-		RFX_PROGRESSIVE_TILE* tile = region->tiles[idx];
+ 		PROGRESSIVE_TILE_PROCESS_WORK_PARAM* param = &progressive->params[idx];
+ 		param->progressive = progressive;
+ 		param->region = region;
+ 		param->context = context;
+-		param->tile = tile;
+-
+-		if (progressive->rfx_context->priv->UseThreads)
+-		{
+-			progressive->work_objects[idx] = CreateThreadpoolWork(
+-			    progressive_process_tiles_tile_work_callback, (void*)param, nullptr);
+-			if (!progressive->work_objects[idx])
+-			{
+-				WLog_Print(progressive->log, WLOG_ERROR,
+-				           "Failed to create ThreadpoolWork for tile %" PRIu32, idx);
+-				status = -1;
+-				break;
+-			}
+-
+-			SubmitThreadpoolWork(progressive->work_objects[idx]);
+-
+-			close_cnt = WINPR_ASSERTING_INT_CAST(UINT16, idx + 1);
+-		}
+-		else
+-		{
+-			progressive_process_tiles_tile_work_callback(nullptr, param, nullptr);
+-		}
+-
+-		if (status < 0)
+-		{
+-			WLog_Print(progressive->log, WLOG_ERROR, "Failed to decompress %s at %" PRIu16,
+-			           rfx_get_progressive_block_type_string(tile->blockType), idx);
+-			goto fail;
+-		}
++		param->tile = region->tiles[idx];
+ 	}
+ 
+-	if (progressive->rfx_context->priv->UseThreads)
+-	{
+-		for (UINT32 idx = 0; idx < close_cnt; idx++)
+-		{
+-			WaitForThreadpoolWorkCallbacks(progressive->work_objects[idx], FALSE);
+-			CloseThreadpoolWork(progressive->work_objects[idx]);
+-		}
+-	}
+-
+-fail:
++	if (!progressive_run_tiles(progressive, surface, region->numTiles))
++		status = -1;
+ 
+ 	if (status < 0)
+ 		return -1;
+diff --git a/libfreerdp/codec/rfx.c b/libfreerdp/codec/rfx.c
+index bc32254..efcc891 100644
+--- a/libfreerdp/codec/rfx.c
++++ b/libfreerdp/codec/rfx.c
+@@ -53,6 +53,13 @@
+ #include "rfx_rlgr.h"
+ #include "../core/utils.h"
+ 
++#if defined(__APPLE__)
++#include <dispatch/dispatch.h>
++#endif
++
++/* Tile batches up to this many tiles are decoded on the calling thread (see rfx_run_tiles). */
++#define RFX_INLINE_TILES 4
++
+ #include "sse/rfx_sse2.h"
+ #include "neon/rfx_neon.h"
+ 
+@@ -808,6 +815,33 @@ rfx_process_message_tile_work_callback(WINPR_ATTR_UNUSED PTP_CALLBACK_INSTANCE i
+ 		WLog_Print(param->context->priv->log, WLOG_ERROR, "rfx_decode_rgb failed");
+ }
+ 
++#if defined(__APPLE__)
++static void rfx_tile_job(void* ctx, size_t index)
++{
++	RFX_TILE_PROCESS_WORK_PARAM* params = ctx;
++	rfx_process_message_tile_work_callback(nullptr, &params[index], nullptr);
++}
++
++/* Decodes the count tiles prepared in params and returns when all are done. Upstream submitted
++ * one WinPR pool item per tile while parsing; the pool's single CountdownEvent lock serialised
++ * the graphics thread with every worker (same disease patch 0004 cured in yuv.c). Each tile
++ * decodes into its own pool tile buffer, so the order does not change the output. Small batches
++ * run on the calling thread, larger ones go to libdispatch (no per-item allocation, no shared
++ * lock). */
++static void rfx_run_tiles(RFX_TILE_PROCESS_WORK_PARAM* params, size_t count)
++{
++	if (count == 0)
++		return;
++	if (count <= RFX_INLINE_TILES)
++	{
++		for (size_t i = 0; i < count; i++)
++			rfx_tile_job(params, i);
++		return;
++	}
++	dispatch_apply_f(count, DISPATCH_APPLY_AUTO, params, rfx_tile_job);
++}
++#endif
++
+ static inline BOOL rfx_allocate_tiles(RFX_MESSAGE* WINPR_RESTRICT message, size_t count,
+                                       BOOL allocOnly)
+ {
+@@ -1088,6 +1122,10 @@ static inline BOOL rfx_process_message_tileset(RFX_CONTEXT* WINPR_RESTRICT conte
+ 				params[i].context = context;
+ 				params[i].tile = message->tiles[i];
+ 
++#if defined(__APPLE__)
++				/* decoded after the loop, all tiles in one batch (rfx_run_tiles) */
++				close_cnt = i + 1;
++#else
+ 				if (!(work_objects[i] = CreateThreadpoolWork(rfx_process_message_tile_work_callback,
+ 				                                             (void*)&params[i], nullptr)))
+ 				{
+@@ -1098,6 +1136,7 @@ static inline BOOL rfx_process_message_tileset(RFX_CONTEXT* WINPR_RESTRICT conte
+ 
+ 				SubmitThreadpoolWork(work_objects[i]);
+ 				close_cnt = i + 1;
++#endif
+ 			}
+ 			else
+ 			{
+@@ -1112,11 +1151,15 @@ static inline BOOL rfx_process_message_tileset(RFX_CONTEXT* WINPR_RESTRICT conte
+ 
+ 	if (context->priv->UseThreads)
+ 	{
++#if defined(__APPLE__)
++		rfx_run_tiles(params, close_cnt);
++#else
+ 		for (size_t i = 0; i < close_cnt; i++)
+ 		{
+ 			WaitForThreadpoolWorkCallbacks(work_objects[i], FALSE);
+ 			CloseThreadpoolWork(work_objects[i]);
+ 		}
++#endif
+ 	}
+ 
+ 	winpr_aligned_free((void*)work_objects);
+diff --git a/libfreerdp/codec/rfx_decode.c b/libfreerdp/codec/rfx_decode.c
+index 418e01f..40e2ea9 100644
+--- a/libfreerdp/codec/rfx_decode.c
++++ b/libfreerdp/codec/rfx_decode.c
+@@ -39,10 +39,10 @@ WINPR_ATTR_NODISCARD
+ static inline BOOL rfx_decode_component(RFX_CONTEXT* WINPR_RESTRICT context,
+                                         const UINT32* WINPR_RESTRICT quantization_values,
+                                         size_t nrQuantValues, const BYTE* WINPR_RESTRICT data,
+-                                        size_t size, INT16* WINPR_RESTRICT buffer)
++                                        size_t size, INT16* WINPR_RESTRICT buffer,
++                                        INT16* WINPR_RESTRICT dwt_buffer)
+ {
+ 	BOOL res = FALSE;
+-	INT16* dwt_buffer = BufferPool_Take(context->priv->BufferPool, -1); /* dwt_buffer */
+ 	WINPR_ASSERT(dwt_buffer);
+ 
+ 	PROFILER_ENTER(context->priv->prof_rfx_decode_component)
+@@ -74,7 +74,6 @@ static inline BOOL rfx_decode_component(RFX_CONTEXT* WINPR_RESTRICT context,
+ 
+ 	res = TRUE;
+ fail:
+-	BufferPool_Return(context->priv->BufferPool, dwt_buffer);
+ 	return res;
+ }
+ 
+@@ -90,7 +89,11 @@ BOOL rfx_decode_rgb(RFX_CONTEXT* WINPR_RESTRICT context, const RFX_TILE* WINPR_R
+ 		INT16** pv;
+ 	} cnv;
+ 	BOOL rc = FALSE;
+-	BYTE* pBuffer = nullptr;
++	/* Scratch on the stack instead of the context's synchronised BufferPool (Naru patch 0014):
++	 * tiles are decoded concurrently and every Take/Return took the pool's one lock, four times
++	 * per tile. Same sizes as the pool's buffers; neither buffer is read before it is written. */
++	DECLSPEC_ALIGN(16) BYTE pBuffer[(8192 + 32) * 3];
++	DECLSPEC_ALIGN(16) INT16 dwt_buffer[((8192 + 32) * 3) / sizeof(INT16)];
+ 	INT16* pSrcDst[3];
+ 	UINT32* y_quants = nullptr;
+ 	UINT32* cb_quants = nullptr;
+@@ -101,7 +104,6 @@ BOOL rfx_decode_rgb(RFX_CONTEXT* WINPR_RESTRICT context, const RFX_TILE* WINPR_R
+ 	y_quants = context->quants + (NR_QUANT_VALUES * tile->quantIdxY);
+ 	cb_quants = context->quants + (NR_QUANT_VALUES * tile->quantIdxCb);
+ 	cr_quants = context->quants + (NR_QUANT_VALUES * tile->quantIdxCr);
+-	pBuffer = (BYTE*)BufferPool_Take(context->priv->BufferPool, -1);
+ 	pSrcDst[0] = WINPR_PACKED_ALIGN_CAST(
+ 	    INT16*, ((&pBuffer[((8192ULL + 32ULL) * 0ULL) + 16ULL]))); /* y_r_buffer */
+ 	pSrcDst[1] = WINPR_PACKED_ALIGN_CAST(
+@@ -109,13 +111,13 @@ BOOL rfx_decode_rgb(RFX_CONTEXT* WINPR_RESTRICT context, const RFX_TILE* WINPR_R
+ 	pSrcDst[2] = WINPR_PACKED_ALIGN_CAST(
+ 	    INT16*, ((&pBuffer[((8192ULL + 32ULL) * 2ULL) + 16ULL]))); /* cr_b_buffer */
+ 	if (!rfx_decode_component(context, y_quants, NR_QUANT_VALUES, tile->YData, tile->YLen,
+-	                          pSrcDst[0])) /* YData */
++	                          pSrcDst[0], dwt_buffer)) /* YData */
+ 		goto fail;
+ 	if (!rfx_decode_component(context, cb_quants, NR_QUANT_VALUES, tile->CbData, tile->CbLen,
+-	                          pSrcDst[1])) /* CbData */
++	                          pSrcDst[1], dwt_buffer)) /* CbData */
+ 		goto fail;
+ 	if (!rfx_decode_component(context, cr_quants, NR_QUANT_VALUES, tile->CrData, tile->CrLen,
+-	                          pSrcDst[2])) /* CrData */
++	                          pSrcDst[2], dwt_buffer)) /* CrData */
+ 		goto fail;
+ 	PROFILER_ENTER(context->priv->prof_rfx_ycbcr_to_rgb)
+ 
+@@ -129,6 +131,5 @@ BOOL rfx_decode_rgb(RFX_CONTEXT* WINPR_RESTRICT context, const RFX_TILE* WINPR_R
+ 
+ 	rc = TRUE;
+ fail:
+-	BufferPool_Return(context->priv->BufferPool, pBuffer);
+ 	return rc;
+ }

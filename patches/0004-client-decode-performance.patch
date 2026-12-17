@@ -1,0 +1,1829 @@
+Naru: client graphics performance (decode path). Base: FreeRDP 3.34.2 + 0001 + 0003. Naru-Scope: engine
+See patches/README.md.
+
+diff --git a/libfreerdp/CMakeLists.txt b/libfreerdp/CMakeLists.txt
+index 99f964b..17f8f62 100644
+--- a/libfreerdp/CMakeLists.txt
++++ b/libfreerdp/CMakeLists.txt
+@@ -299,7 +299,7 @@ if(FREERDP_PC_LIBRARY_PRIVATE)
+ endif()
+ if(WITH_APPLE_VIDEOTOOLBOX)
+   string(APPEND FREERDP_PC_LIBRARY_PRIVATE
+-         " -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework CoreFoundation"
++         " -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework CoreFoundation -framework Metal -framework Foundation -framework IOSurface"
+   )
+ endif()
+ 
+diff --git a/libfreerdp/codec/CMakeLists.txt b/libfreerdp/codec/CMakeLists.txt
+index 55e0bbc..1beed11 100644
+--- a/libfreerdp/codec/CMakeLists.txt
++++ b/libfreerdp/codec/CMakeLists.txt
+@@ -236,7 +236,13 @@ if(WITH_YUV AND YUV_FOUND)
+ endif()
+ 
+ if(WITH_APPLE_VIDEOTOOLBOX)
+-  list(APPEND CODEC_SRCS h264_videotoolbox.m)
++  list(APPEND CODEC_SRCS h264_videotoolbox.m h264_metal.m h264_metal.h)
++  # Naru 0004: GPU post-decode (Metal compute) next to the VideoToolbox decoder
++  set_source_files_properties(h264_metal.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
++  find_library(METAL_FRAMEWORK Metal REQUIRED)
++  find_library(FOUNDATION_FRAMEWORK Foundation REQUIRED)
++  find_library(IOSURFACE_FRAMEWORK IOSurface REQUIRED)
++  list(APPEND CODEC_LIBS ${METAL_FRAMEWORK} ${FOUNDATION_FRAMEWORK} ${IOSURFACE_FRAMEWORK})
+   find_library(VIDEOTOOLBOX_FRAMEWORK VideoToolbox REQUIRED)
+   find_library(COREMEDIA_FRAMEWORK CoreMedia REQUIRED)
+   find_library(COREVIDEO_FRAMEWORK CoreVideo REQUIRED)
+diff --git a/libfreerdp/codec/h264.c b/libfreerdp/codec/h264.c
+index b0708be..4aa4283 100644
+--- a/libfreerdp/codec/h264.c
++++ b/libfreerdp/codec/h264.c
+@@ -35,6 +35,11 @@
+ 
+ #include "h264.h"
+ 
++#if defined(WITH_APPLE_VIDEOTOOLBOX)
++#include "h264_metal.h"
++#define H264_HAVE_METAL 1
++#endif
++
+ #define TAG FREERDP_TAG("codec")
+ 
+ WINPR_ATTR_NODISCARD
+@@ -220,7 +225,7 @@ INT32 avc420_decompress(H264_CONTEXT* h264, const BYTE* pSrcData, UINT32 SrcSize
+ 
+ INT32 h26X_decompress(H264_CONTEXT* h264, const BYTE* pSrcData, UINT32 SrcSize, BYTE* pDstData,
+                       DWORD DstFormat, UINT32 nDstStep, WINPR_ATTR_UNUSED UINT32 nDstWidth,
+-                      WINPR_ATTR_UNUSED UINT32 nDstHeight, const RECTANGLE_16* regionRects,
++                      UINT32 nDstHeight, const RECTANGLE_16* regionRects,
+                       UINT32 numRegionRects)
+ {
+ 	int status = 0;
+@@ -247,6 +252,17 @@ INT32 h26X_decompress(H264_CONTEXT* h264, const BYTE* pSrcData, UINT32 SrcSize,
+ 		return 1;
+ 	}
+ 
++#if defined(H264_HAVE_METAL)
++	if (h264->metal)
++	{
++		if (h264_metal_yuv420_to_rgb(h264, regionRects, numRegionRects, pDstData, DstFormat,
++		                             nDstStep, nDstHeight) &&
++		    h264_metal_flush(h264))
++			return 1;
++		h264_metal_discard(h264); /* the CPU does (or redoes) all of it */
++	}
++#endif
++
+ 	pYUVData[0] = h264->pYUVData[0];
+ 	pYUVData[1] = h264->pYUVData[1];
+ 	pYUVData[2] = h264->pYUVData[2];
+@@ -742,6 +758,9 @@ BOOL avc444_ensure_buffer(H264_CONTEXT* h264, DWORD nDstHeight)
+ 	if ((piMainStride[0] != piDstStride[0]) || (piDstSize[0] != dstsize))
+ 	{
+ 		const UINT32 size = WINPR_ASSERTING_INT_CAST(UINT32, dstsize);
++#if defined(H264_HAVE_METAL)
++		h264_metal_forget(h264); /* the GPU mapped the planes that are reallocated now */
++#endif
+ 
+ 		for (UINT32 x = 0; x < 3; x++)
+ 		{
+@@ -789,11 +808,15 @@ fail:
+ 	return FALSE;
+ }
+ 
++/* Decodes one AVC444 view and combines it into the 4:4:4 planes. With convert set, the view's
++ * rectangles are converted to RGB as well. *combined tells whether the view produced a picture
++ * (the decoder may return none). */
+ WINPR_ATTR_NODISCARD
+ static BOOL avc444_process_rects(H264_CONTEXT* h264, const BYTE* pSrcData, UINT32 SrcSize,
+                                  BYTE* pDstData, UINT32 DstFormat, UINT32 nDstStep,
+                                  WINPR_ATTR_UNUSED UINT32 nDstWidth, UINT32 nDstHeight,
+-                                 const RECTANGLE_16* rects, UINT32 nrRects, avc444_frame_type type)
++                                 const RECTANGLE_16* rects, UINT32 nrRects, avc444_frame_type type,
++                                 BOOL convert, BOOL* combined)
+ {
+ 	const BYTE* pYUVData[3] = WINPR_C_ARRAY_INIT;
+ 	BYTE* pYUVDstData[3] = WINPR_C_ARRAY_INIT;
+@@ -801,6 +824,9 @@ static BOOL avc444_process_rects(H264_CONTEXT* h264, const BYTE* pSrcData, UINT3
+ 	BYTE** ppYUVDstData = h264->pYUV444Data;
+ 	const UINT32* piStride = h264->iStride;
+ 
++	WINPR_ASSERT(combined);
++	*combined = FALSE;
++
+ 	const int status = log_decompress(h264, pSrcData, SrcSize, rects, nrRects);
+ 	if (status < 0)
+ 		return FALSE;
+@@ -816,9 +842,96 @@ static BOOL avc444_process_rects(H264_CONTEXT* h264, const BYTE* pSrcData, UINT3
+ 	pYUVDstData[0] = ppYUVDstData[0];
+ 	pYUVDstData[1] = ppYUVDstData[1];
+ 	pYUVDstData[2] = ppYUVDstData[2];
+-	return (yuv444_context_decode(h264->yuv, (BYTE)type, pYUVData, piStride, h264->YUVHeight,
+-	                              pYUVDstData, piDstStride, DstFormat, pDstData, nDstStep, rects,
+-	                              nrRects));
++
++#if defined(H264_HAVE_METAL)
++	/* GPU: combine (and convert) this view's picture */
++	if (h264->metal)
++	{
++		/* without conversion (first view of a luma + chroma pair) the work is only committed:
++		 * the GPU combines while VideoToolbox decodes the second view */
++		if (h264_metal_combine(h264, type, rects, nrRects) &&
++		    (convert ? (h264_metal_yuv444_to_rgb(h264, rects, nrRects, pDstData, DstFormat,
++		                                         nDstStep, nDstHeight) &&
++		                h264_metal_flush(h264))
++		             : h264_metal_submit(h264)))
++		{
++			*combined = TRUE;
++			return TRUE;
++		}
++		h264_metal_discard(h264); /* the CPU does (or redoes) all of it */
++	}
++#endif
++
++	if (!convert)
++	{
++		if (!yuv444_context_combine(h264->yuv, (BYTE)type, pYUVData, piStride, pYUVDstData,
++		                            piDstStride, rects, nrRects))
++			return FALSE;
++		*combined = TRUE;
++		return TRUE;
++	}
++	if (!yuv444_context_decode(h264->yuv, (BYTE)type, pYUVData, piStride, h264->YUVHeight,
++	                           pYUVDstData, piDstStride, DstFormat, pDstData, nDstStep, rects,
++	                           nrRects))
++		return FALSE;
++	*combined = TRUE;
++	return TRUE;
++}
++
++/* Converts the union of the rectangles of the views that produced a picture (LC = 0: luma and
++ * chroma in one PDU). The 4:4:4 planes only change where a view was combined, so converting
++ * the union after both combines gives the same pixels as upstream's convert-after-each-view,
++ * with each pixel converted once instead of up to twice. */
++WINPR_ATTR_NODISCARD
++static BOOL avc444_convert_union(H264_CONTEXT* h264, BYTE* pDstData, UINT32 DstFormat,
++                                 UINT32 nDstStep, UINT32 nDstHeight, const RECTANGLE_16* rects1,
++                                 UINT32 n1, BOOL use1, const RECTANGLE_16* rects2, UINT32 n2,
++                                 BOOL use2)
++{
++	REGION16 region = WINPR_C_ARRAY_INIT;
++	BOOL rc = FALSE;
++	UINT32 count = 0;
++
++	if (!use1 && !use2)
++		return TRUE;
++
++	region16_init(&region);
++	for (UINT32 x = 0; use1 && (x < n1); x++)
++	{
++		if (!region16_union_rect(&region, &region, &rects1[x]))
++			goto fail;
++	}
++	for (UINT32 x = 0; use2 && (x < n2); x++)
++	{
++		if (!region16_union_rect(&region, &region, &rects2[x]))
++			goto fail;
++	}
++
++	{
++		const RECTANGLE_16* rects = region16_rects(&region, &count);
++		const BYTE* pYUVData[3] = { h264->pYUV444Data[0], h264->pYUV444Data[1],
++			                        h264->pYUV444Data[2] };
++		if (count == 0)
++			rc = TRUE;
++#if defined(H264_HAVE_METAL)
++		else if (h264->metal &&
++		         h264_metal_yuv444_to_rgb(h264, rects, count, pDstData, DstFormat, nDstStep,
++		                                  nDstHeight) &&
++		         h264_metal_flush(h264))
++			rc = TRUE;
++#endif
++		else
++		{
++#if defined(H264_HAVE_METAL)
++			h264_metal_discard(h264);
++#endif
++			rc = yuv444_context_convert(h264->yuv, pYUVData, h264->iYUV444Stride, h264->YUVHeight,
++			                            DstFormat, pDstData, nDstStep, rects, count);
++		}
++	}
++fail:
++	region16_uninit(&region);
++	return rc;
+ }
+ 
+ #if defined(AVC444_FRAME_STAT)
+@@ -846,6 +959,7 @@ INT32 avc444_decompress(H264_CONTEXT* h264, BYTE op, const RECTANGLE_16* regionR
+ 	INT32 status = -1;
+ 	avc444_frame_type chroma =
+ 	    (codecId == RDPGFX_CODECID_AVC444) ? AVC444_CHROMAv1 : AVC444_CHROMAv2;
++	BOOL done = FALSE;
+ 
+ 	if (!h264 || !regionRects || !pSrcData || !pDstData || h264->Compressor)
+ 		return -1001;
+@@ -859,22 +973,31 @@ INT32 avc444_decompress(H264_CONTEXT* h264, BYTE op, const RECTANGLE_16* regionR
+ 	{
+ 		case 0: /* YUV420 in stream 1
+ 		         * Chroma420 in stream 2 */
++		{
++			BOOL lumaDone = FALSE;
++			BOOL chromaDone = FALSE;
+ 			if (!avc444_process_rects(h264, pSrcData, SrcSize, pDstData, DstFormat, nDstStep,
+ 			                          nDstWidth, nDstHeight, regionRects, numRegionRects,
+-			                          AVC444_LUMA))
++			                          AVC444_LUMA, FALSE, &lumaDone))
+ 				status = -1;
+ 			else if (!avc444_process_rects(h264, pAuxSrcData, AuxSrcSize, pDstData, DstFormat,
+ 			                               nDstStep, nDstWidth, nDstHeight, auxRegionRects,
+-			                               numAuxRegionRect, chroma))
++			                               numAuxRegionRect, chroma, FALSE, &chromaDone))
++				status = -1;
++			else if (!avc444_convert_union(h264, pDstData, DstFormat, nDstStep, nDstHeight,
++			                               regionRects,
++			                               numRegionRects, lumaDone, auxRegionRects,
++			                               numAuxRegionRect, chromaDone))
+ 				status = -1;
+ 			else
+ 				status = 0;
+-
+-			break;
++		}
++		break;
+ 
+ 		case 2: /* Chroma420 in stream 1 */
+ 			if (!avc444_process_rects(h264, pSrcData, SrcSize, pDstData, DstFormat, nDstStep,
+-			                          nDstWidth, nDstHeight, regionRects, numRegionRects, chroma))
++			                          nDstWidth, nDstHeight, regionRects, numRegionRects, chroma,
++			                          TRUE, &done))
+ 				status = -1;
+ 			else
+ 				status = 0;
+@@ -884,7 +1007,7 @@ INT32 avc444_decompress(H264_CONTEXT* h264, BYTE op, const RECTANGLE_16* regionR
+ 		case 1: /* YUV420 in stream 1 */
+ 			if (!avc444_process_rects(h264, pSrcData, SrcSize, pDstData, DstFormat, nDstStep,
+ 			                          nDstWidth, nDstHeight, regionRects, numRegionRects,
+-			                          AVC444_LUMA))
++			                          AVC444_LUMA, TRUE, &done))
+ 				status = -1;
+ 			else
+ 				status = 0;
+@@ -895,6 +1018,12 @@ INT32 avc444_decompress(H264_CONTEXT* h264, BYTE op, const RECTANGLE_16* regionR
+ 			break;
+ 	}
+ 
++#if defined(H264_HAVE_METAL)
++	/* nothing may stay queued past the call (an error path may have left a submitted view) */
++	if (h264->metal && !h264_metal_flush(h264))
++		status = -1;
++#endif
++
+ #if defined(AVC444_FRAME_STAT)
+ 
+ 	switch (op)
+@@ -1004,6 +1133,9 @@ static BOOL h264_context_init(H264_CONTEXT* h264)
+ static void h264_buffers_free(H264_CONTEXT* h264)
+ {
+ 	WINPR_ASSERT(h264);
++#if defined(H264_HAVE_METAL)
++	h264_metal_forget(h264);
++#endif
+ 	for (size_t x = 0; x < 3; x++)
+ 	{
+ 		if (h264->Compressor)
+@@ -1087,6 +1219,11 @@ H264_CONTEXT* h264_context_new_ex(BOOL Compressor, BOOL hevc, BOOL hevc444)
+ 	if (!h264->yuv)
+ 		goto fail;
+ 
++#if defined(H264_HAVE_METAL)
++	if (!Compressor)
++		h264->metal = h264_metal_new(h264->log); /* NULL: the CPU does the post-decode work */
++#endif
++
+ 	return h264;
+ 
+ fail:
+@@ -1102,6 +1239,12 @@ void h264_context_free(H264_CONTEXT* h264)
+ 	if (!h264)
+ 		return;
+ 
++#if defined(H264_HAVE_METAL)
++	/* waits for queued GPU work before the planes and pictures it uses go away */
++	h264_metal_free(h264->metal);
++	h264->metal = nullptr;
++#endif
++
+ 	if (h264->subsystem)
+ 	{
+ 		WINPR_ASSERT(h264->subsystem->Uninit);
+diff --git a/libfreerdp/codec/h264.h b/libfreerdp/codec/h264.h
+index 7089579..9e91313 100644
+--- a/libfreerdp/codec/h264.h
++++ b/libfreerdp/codec/h264.h
+@@ -95,12 +95,37 @@ extern "C"
+ 		BOOL hevc444; /**< the HEVC stream is 4:4:4, needs a subsystem with SupportsHEVC444 */
+ 		BOOL yuv444;  /**< set by the subsystem: pYUVData holds a full resolution 4:4:4 picture
+ 		               *   (Y, Cb, Cr) instead of 4:2:0 */
++		void* metal;  /**< Naru: GPU post-decode state (h264_metal.m), decoder contexts only;
++		               *   NULL when the CPU does it */
++		void* image;  /**< Naru: the subsystem's current decoded picture (CVPixelBufferRef for
++		               *   VideoToolbox, borrowed; NULL if none), valid like pYUVData */
+ 	};
+ 
+ 	WINPR_ATTR_NODISCARD
+ 	FREERDP_LOCAL BOOL avc420_ensure_buffer(H264_CONTEXT* h264, UINT32 stride, UINT32 width,
+ 	                                        UINT32 height);
+ 
++	/* The two halves of yuv444_context_decode: combine a decoded 4:2:0 view (luma or chroma)
++	 * into the 4:4:4 planes, and convert 4:4:4 planes to RGB. avc444_decompress uses them to
++	 * convert the union of both views' rectangles once instead of once per view. */
++	WINPR_ATTR_NODISCARD
++	FREERDP_LOCAL BOOL yuv444_context_combine(YUV_CONTEXT* WINPR_RESTRICT context, BYTE type,
++	                                          const BYTE* WINPR_RESTRICT pYUVData[3],
++	                                          const UINT32 iStride[3],
++	                                          BYTE* WINPR_RESTRICT pYUVDstData[3],
++	                                          const UINT32 iDstStride[3],
++	                                          const RECTANGLE_16* WINPR_RESTRICT regionRects,
++	                                          UINT32 numRegionRects);
++
++	WINPR_ATTR_NODISCARD
++	FREERDP_LOCAL BOOL yuv444_context_convert(YUV_CONTEXT* WINPR_RESTRICT context,
++	                                          const BYTE* WINPR_RESTRICT pYUVData[3],
++	                                          const UINT32 iStride[3], UINT32 yuvHeight,
++	                                          DWORD DstFormat, BYTE* WINPR_RESTRICT dest,
++	                                          UINT32 nDstStep,
++	                                          const RECTANGLE_16* WINPR_RESTRICT regionRects,
++	                                          UINT32 numRegionRects);
++
+ #ifdef WITH_MEDIACODEC
+ 	extern const H264_CONTEXT_SUBSYSTEM g_Subsystem_mediacodec;
+ #endif
+diff --git a/libfreerdp/codec/h264_metal.h b/libfreerdp/codec/h264_metal.h
+new file mode 100644
+index 0000000..9a17be7
+--- /dev/null
++++ b/libfreerdp/codec/h264_metal.h
+@@ -0,0 +1,85 @@
++/**
++ * FreeRDP: A Remote Desktop Protocol Implementation
++ * H.264 post-decode work on the GPU (Metal) for the VideoToolbox backend
++ *
++ * Naru patch 0004: the decoded pictures stay where VideoToolbox put them; Metal compute kernels
++ * do the AVC444 view recombination and the YUV->BGRX conversion straight into the caller's
++ * surface memory (unified memory, mapped without copying). The arithmetic is the integer
++ * arithmetic of the CPU primitives, so the output is the same bytes.
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#ifndef FREERDP_LIB_CODEC_H264_METAL_H
++#define FREERDP_LIB_CODEC_H264_METAL_H
++
++#include <freerdp/api.h>
++#include <freerdp/config.h>
++#include <freerdp/primitives.h>
++
++#include "h264.h"
++
++#ifdef __cplusplus
++extern "C"
++{
++#endif
++
++	/** Whether new decoder contexts should use the GPU path: environment variable
++	 *  FREERDP_H264_METAL ("0" off, "1" on; unset: the built-in default) and a usable Metal
++	 *  device. Evaluated once per process. */
++	WINPR_ATTR_NODISCARD
++	FREERDP_LOCAL BOOL h264_metal_wanted(void);
++
++	WINPR_ATTR_NODISCARD
++	FREERDP_LOCAL void* h264_metal_new(wLog* log);
++	FREERDP_LOCAL void h264_metal_free(void* metal);
++
++	/* Encoders: queue GPU work for the picture currently in h264->pYUVData (it must stay
++	 * valid until h264_metal_flush). They return FALSE when the work cannot be done on the GPU
++	 * (nothing of it was queued); the caller then flushes and does it on the CPU. */
++	WINPR_ATTR_NODISCARD
++	FREERDP_LOCAL BOOL h264_metal_yuv420_to_rgb(H264_CONTEXT* h264, const RECTANGLE_16* rects,
++	                                            UINT32 count, BYTE* pDstData, DWORD DstFormat,
++	                                            UINT32 nDstStep, UINT32 nDstHeight);
++
++	WINPR_ATTR_NODISCARD
++	FREERDP_LOCAL BOOL h264_metal_combine(H264_CONTEXT* h264, avc444_frame_type type,
++	                                      const RECTANGLE_16* rects, UINT32 count);
++
++	WINPR_ATTR_NODISCARD
++	FREERDP_LOCAL BOOL h264_metal_yuv444_to_rgb(H264_CONTEXT* h264, const RECTANGLE_16* rects,
++	                                            UINT32 count, BYTE* pDstData, DWORD DstFormat,
++	                                            UINT32 nDstStep, UINT32 nDstHeight);
++
++	/** Runs the queued work and waits for it. FALSE if the GPU reported an error: the queued
++	 *  work may be partly done and must be redone on the CPU. TRUE when nothing was queued. */
++	WINPR_ATTR_NODISCARD
++	FREERDP_LOCAL BOOL h264_metal_flush(H264_CONTEXT* h264);
++
++	/** Commits the queued work without waiting for it (the decoded picture is kept alive until
++	 *  the GPU is done with it); the next h264_metal_flush waits for it. */
++	WINPR_ATTR_NODISCARD
++	FREERDP_LOCAL BOOL h264_metal_submit(H264_CONTEXT* h264);
++
++	/** The 4:4:4 planes (or other memory the GPU mapped) are about to be reallocated or freed:
++	 *  waits for submitted work and drops the mappings. */
++	FREERDP_LOCAL void h264_metal_forget(H264_CONTEXT* h264);
++
++	/** Drops queued work that was not committed (after a CPU fallback decision). */
++	FREERDP_LOCAL void h264_metal_discard(H264_CONTEXT* h264);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* FREERDP_LIB_CODEC_H264_METAL_H */
+diff --git a/libfreerdp/codec/h264_metal.m b/libfreerdp/codec/h264_metal.m
+new file mode 100644
+index 0000000..d9352f4
+--- /dev/null
++++ b/libfreerdp/codec/h264_metal.m
+@@ -0,0 +1,1038 @@
++/**
++ * FreeRDP: A Remote Desktop Protocol Implementation
++ * H.264 post-decode work on the GPU (Metal) for the VideoToolbox backend
++ *
++ * Naru patch 0004. See h264_metal.h. Compiled with -fobjc-arc.
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#import <Foundation/Foundation.h>
++#import <Metal/Metal.h>
++#include <CoreVideo/CoreVideo.h>
++#include <IOSurface/IOSurfaceRef.h>
++
++#include <mach/mach_time.h>
++#include <mach/vm_page_size.h>
++#include <sched.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include <winpr/assert.h>
++#include <freerdp/log.h>
++#include <freerdp/codec/color.h>
++#include <freerdp/codec/region.h>
++
++#include "h264_metal.h"
++
++#if !__has_feature(objc_arc)
++#error "h264_metal.m must be compiled with -fobjc-arc"
++#endif
++
++#define TAG FREERDP_TAG("codec.h264.metal")
++
++/* Built-in default when FREERDP_H264_METAL is not set. */
++#ifndef H264_METAL_DEFAULT
++#define H264_METAL_DEFAULT 1
++#endif
++
++/* One dispatch's parameters; mirrors struct P in the shader. */
++typedef struct
++{
++	uint32_t left, top, w, h; /* the rectangle */
++	uint32_t s0, s1, s2;      /* source plane strides */
++	uint32_t o0, o1, o2;      /* source plane offsets in their buffers */
++	uint32_t l0, l1, l2;      /* source buffer lengths (bounds) */
++	uint32_t ds;              /* destination stride (4:4:4 planes or RGB surface) */
++	uint32_t d0, d1, d2;      /* destination offsets */
++	uint32_t dl0, dl1, dl2;   /* destination buffer lengths (bounds) */
++	uint32_t tw;              /* AVC444v2: the auxiliary frame's total (aligned) width */
++	uint32_t alpha;           /* alpha byte written by the RGB kernels */
++} H264_METAL_PARAMS;
++
++/* The kernels reproduce libfreerdp/primitives (prim_YUV.c / prim_internal.h / the NEON
++ * versions, which compute the same thing): integer BT.709 full range, nearest chroma, and the
++ * AVC444 combine placement rules including where they write past an odd-sized rectangle. */
++static NSString* const kShaderSource = @
++    "#include <metal_stdlib>\n"
++    "using namespace metal;\n"
++    "struct P { uint left, top, w, h, s0, s1, s2, o0, o1, o2, l0, l1, l2, ds, d0, d1, d2,\n"
++    "           dl0, dl1, dl2, tw, alpha; };\n"
++    /* one tile of one rectangle's thread grid: grid z is the job index */
++    "struct J { uint left, top, w, h, gx0, gy0, gw, gh; };\n"
++    "#define JOB \\\n"
++    "  const J j = jobs[t.z]; \\\n"
++    "  if (t.x >= j.gw || t.y >= j.gh) return; \\\n"
++    "  P p = p0; p.left = j.left; p.top = j.top; p.w = j.w; p.h = j.h; \\\n"
++    "  const uint2 g = uint2(j.gx0 + t.x, j.gy0 + t.y);\n"
++    "static inline int rd(device const uchar* b, uint len, uint i) { return i < len ? int(b[i]) : 0; }\n"
++    "static inline void wr(device uchar* b, uint len, uint i, uchar v) { if (i < len) b[i] = v; }\n"
++    "static inline uint clip8(int v) { return uint(clamp(v, 0, 255)); }\n"
++    "static inline uint px(int Y, int U, int V, uint a) {\n"
++    "  const int c = 256 * Y, d = U - 128, e = V - 128;\n"
++    "  const int r = (c + 403 * e) >> 8, g = (c - 48 * d - 120 * e) >> 8, b = (c + 475 * d) >> 8;\n"
++    "  return clip8(b) | (clip8(g) << 8) | (clip8(r) << 16) | (a << 24);\n"
++    "}\n"
++    "static inline void put(device uchar* D, thread const P& p, uint x, uint y, uint v) {\n"
++    "  const uint i = p.d0 + y * p.ds + x * 4;\n"
++    "  if (i + 4 <= p.dl0) *((device uint*)(D + i)) = v;\n"
++    "}\n"
++    /* 4:2:0 -> RGB: chroma of the rectangle starts at (left/2, top/2) and advances every 2 px */
++    "kernel void k420(device const uchar* Y [[buffer(0)]], device const uchar* U [[buffer(1)]],\n"
++    "                 device const uchar* V [[buffer(2)]], device uchar* D [[buffer(3)]],\n"
++    "                 constant P& p0 [[buffer(6)]], device const J* jobs [[buffer(7)]], uint3 t [[thread_position_in_grid]]) { JOB\n"
++    "  if (g.x >= p.w || g.y >= p.h) return;\n"
++    "  const uint x = p.left + g.x, y = p.top + g.y;\n"
++    "  const uint cy = p.top / 2 + g.y / 2, cx = p.left / 2 + g.x / 2;\n"
++    "  put(D, p, x, y, px(rd(Y, p.l0, p.o0 + y * p.s0 + x), rd(U, p.l1, p.o1 + cy * p.s1 + cx),\n"
++    "                     rd(V, p.l2, p.o2 + cy * p.s2 + cx), p.alpha));\n"
++    "}\n"
++    /* 4:4:4 -> RGB as neon_YUV444ToX: rows in pairs from the rectangle's top; in each 2x2 block
++     * of a pair the top-left chroma is replaced by 4*c00 - (c01 + c10 + c11), saturated, unless
++     * that is within 30 of c00 (the AVC444 chroma filter). An odd width also writes the pixel
++     * right of the rectangle (unfiltered), as the NEON tail loop does. */
++    "static inline int filt(int c00, int c01, int c10, int c11) {\n"
++    "  const int a = clamp(4 * c00 - (c01 + c10 + c11), 0, 255);\n"
++    "  return (abs(a - c00) < 30) ? c00 : a;\n"
++    "}\n"
++    "kernel void k444(device const uchar* Y [[buffer(0)]], device const uchar* U [[buffer(1)]],\n"
++    "                 device const uchar* V [[buffer(2)]], device uchar* D [[buffer(3)]],\n"
++    "                 constant P& p0 [[buffer(6)]], device const J* jobs [[buffer(7)]], uint3 t [[thread_position_in_grid]]) { JOB\n"
++    "  const uint gw = p.w + (p.w & 1);\n"
++    "  if (g.x >= gw || g.y >= p.h) return;\n"
++    "  const uint x = p.left + g.x, y = p.top + g.y;\n"
++    "  int u = rd(U, p.l1, p.o1 + y * p.s1 + x), v = rd(V, p.l2, p.o2 + y * p.s2 + x);\n"
++    "  if (g.x < p.w && (g.x % 2) == 0 && (g.y % 2) == 0 && g.y + 1 < p.h) {\n"
++    "    const uint i0 = y * p.s1 + x, i1 = (y + 1) * p.s1 + x;\n"
++    "    u = filt(u, rd(U, p.l1, p.o1 + i0 + 1), rd(U, p.l1, p.o1 + i1), rd(U, p.l1, p.o1 + i1 + 1));\n"
++    "    const uint j0 = y * p.s2 + x, j1 = (y + 1) * p.s2 + x;\n"
++    "    v = filt(v, rd(V, p.l2, p.o2 + j0 + 1), rd(V, p.l2, p.o2 + j1), rd(V, p.l2, p.o2 + j1 + 1));\n"
++    "  }\n"
++    "  put(D, p, x, y, px(rd(Y, p.l0, p.o0 + y * p.s0 + x), u, v, p.alpha));\n"
++    "}\n"
++    /* AVC444 main view: B1 (luma) */
++    "kernel void kLumaY(device const uchar* Y [[buffer(0)]], device uchar* DY [[buffer(3)]],\n"
++    "                   constant P& p0 [[buffer(6)]], device const J* jobs [[buffer(7)]], uint3 t [[thread_position_in_grid]]) { JOB\n"
++    "  if (g.x >= p.w || g.y >= p.h) return;\n"
++    "  const uint x = p.left + g.x, y = p.top + g.y;\n"
++    "  wr(DY, p.dl0, p.d0 + y * p.ds + x, uchar(rd(Y, p.l0, p.o0 + y * p.s0 + x)));\n"
++    "}\n"
++    /* AVC444 main view: B2/B3, each chroma sample into a 2x2 block ((w+1)/2 x (h+1)/2 blocks) */
++    "kernel void kLumaUV(device const uchar* U [[buffer(1)]], device const uchar* V [[buffer(2)]],\n"
++    "                    device uchar* DU [[buffer(4)]], device uchar* DV [[buffer(5)]],\n"
++    "                    constant P& p0 [[buffer(6)]], device const J* jobs [[buffer(7)]], uint3 t [[thread_position_in_grid]]) { JOB\n"
++    "  if (g.x >= (p.w + 1) / 2 || g.y >= (p.h + 1) / 2) return;\n"
++    "  const uint sy = p.top / 2 + g.y, sx = p.left / 2 + g.x;\n"
++    "  const uchar u = uchar(rd(U, p.l1, p.o1 + sy * p.s1 + sx));\n"
++    "  const uchar v = uchar(rd(V, p.l2, p.o2 + sy * p.s2 + sx));\n"
++    "  for (uint dy = 0; dy < 2; dy++) for (uint dx = 0; dx < 2; dx++) {\n"
++    "    const uint y = p.top + 2 * g.y + dy, x = p.left + 2 * g.x + dx;\n"
++    "    wr(DU, p.dl1, p.d1 + y * p.ds + x, u);\n"
++    "    wr(DV, p.dl2, p.d2 + y * p.ds + x, v);\n"
++    "  }\n"
++    "}\n"
++    /* AVC444 (v1) auxiliary view: B4/B5, 16-row blocks of the aux luma: 8 U rows, 8 V rows */
++    "kernel void kV1A(device const uchar* Y [[buffer(0)]], device uchar* DU [[buffer(4)]],\n"
++    "                 device uchar* DV [[buffer(5)]], constant P& p0 [[buffer(6)]],\n"
++    "                 device const J* jobs [[buffer(7)]], uint3 t [[thread_position_in_grid]]) { JOB\n"
++    "  if (g.x >= p.w || g.y >= p.h) return;\n"
++    "  const uint r = g.y % 16, blk = g.y / 16;\n"
++    "  const bool isU = r < 8;\n"
++    "  const uint pos = 16 * blk + 2 * (isU ? r : r - 8) + 1;\n"
++    "  if (pos >= p.h) return;\n"
++    "  const uchar s = uchar(rd(Y, p.l0, p.o0 + (p.top + g.y) * p.s0 + p.left + g.x));\n"
++    "  if (isU) wr(DU, p.dl1, p.d1 + (p.top + pos) * p.ds + p.left + g.x, s);\n"
++    "  else wr(DV, p.dl2, p.d2 + (p.top + pos) * p.ds + p.left + g.x, s);\n"
++    "}\n"
++    /* AVC444 (v1) auxiliary view: B6/B7, odd columns of even rows */
++    "kernel void kV1B(device const uchar* U [[buffer(1)]], device const uchar* V [[buffer(2)]],\n"
++    "                 device uchar* DU [[buffer(4)]], device uchar* DV [[buffer(5)]],\n"
++    "                 constant P& p0 [[buffer(6)]], device const J* jobs [[buffer(7)]], uint3 t [[thread_position_in_grid]]) { JOB\n"
++    "  if (g.x >= p.w / 2 || g.y >= p.h / 2) return;\n"
++    "  const uint sy = p.top / 2 + g.y, sx = p.left / 2 + g.x;\n"
++    "  const uint di = (p.top + 2 * g.y) * p.ds + p.left + 2 * g.x + 1;\n"
++    "  wr(DU, p.dl1, p.d1 + di, uchar(rd(U, p.l1, p.o1 + sy * p.s1 + sx)));\n"
++    "  wr(DV, p.dl2, p.d2 + di, uchar(rd(V, p.l2, p.o2 + sy * p.s2 + sx)));\n"
++    "}\n"
++    /* AVC444v2 auxiliary view: B4/B5, odd columns of every row from the two aux luma halves */
++    "kernel void kV2A(device const uchar* Y [[buffer(0)]], device uchar* DU [[buffer(4)]],\n"
++    "                 device uchar* DV [[buffer(5)]], constant P& p0 [[buffer(6)]],\n"
++    "                 device const J* jobs [[buffer(7)]], uint3 t [[thread_position_in_grid]]) { JOB\n"
++    "  if (g.x >= (p.w + 1) / 2 || g.y >= p.h) return;\n"
++    "  const uint row = p.top + g.y;\n"
++    "  const uint si = p.o0 + row * p.s0 + p.left / 2 + g.x;\n"
++    "  const uint di = row * p.ds + p.left + 2 * g.x + 1;\n"
++    "  wr(DU, p.dl1, p.d1 + di, uchar(rd(Y, p.l0, si)));\n"
++    "  wr(DV, p.dl2, p.d2 + di, uchar(rd(Y, p.l0, si + p.tw / 2)));\n"
++    "}\n"
++    /* AVC444v2 auxiliary view: B6-B9, columns 4x and 4x+2 of odd rows */
++    "kernel void kV2B(device const uchar* U [[buffer(1)]], device const uchar* V [[buffer(2)]],\n"
++    "                 device uchar* DU [[buffer(4)]], device uchar* DV [[buffer(5)]],\n"
++    "                 constant P& p0 [[buffer(6)]], device const J* jobs [[buffer(7)]], uint3 t [[thread_position_in_grid]]) { JOB\n"
++    "  if (g.x >= (p.w + 3) / 4 || g.y >= (p.h + 1) / 2) return;\n"
++    "  const uint row = p.top + 2 * g.y + 1, sy = p.top / 2 + g.y, sx = p.left / 4 + g.x;\n"
++    "  const uint di = row * p.ds + p.left + 4 * g.x;\n"
++    "  const uint ui = p.o1 + sy * p.s1 + sx, vi = p.o2 + sy * p.s2 + sx;\n"
++    "  wr(DU, p.dl1, p.d1 + di, uchar(rd(U, p.l1, ui)));\n"
++    "  wr(DV, p.dl2, p.d2 + di, uchar(rd(U, p.l1, ui + p.tw / 4)));\n"
++    "  wr(DU, p.dl1, p.d1 + di + 2, uchar(rd(V, p.l2, vi)));\n"
++    "  wr(DV, p.dl2, p.d2 + di + 2, uchar(rd(V, p.l2, vi + p.tw / 4)));\n"
++    "}\n";
++
++enum
++{
++	K420,
++	K444,
++	KLUMAY,
++	KLUMAUV,
++	KV1A,
++	KV1B,
++	KV2A,
++	KV2B,
++	KCOUNT
++};
++
++static const char* const kKernelNames[KCOUNT] = { "k420", "k444", "kLumaY", "kLumaUV",
++	                                              "kV1A", "kV1B", "kV2A",   "kV2B" };
++
++/* Process-wide: device, queue and pipelines (thread-safe Metal objects, never freed). */
++static id<MTLDevice> gDevice;
++static id<MTLCommandQueue> gQueue;
++static id<MTLComputePipelineState> gPipelines[KCOUNT];
++static BOOL gAvailable;
++static BOOL gWanted;
++static BOOL gStats;
++static uint64_t gWrapNs; /* statistics only (racy across contexts, never read for decisions) */
++
++static void h264_metal_global_init(void)
++{
++	static dispatch_once_t once;
++	dispatch_once(&once, ^{
++	  wLog* log = WLog_Get(TAG);
++	  const char* env = getenv("FREERDP_H264_METAL");
++	  gWanted = env ? (strcmp(env, "0") != 0) : (H264_METAL_DEFAULT != 0);
++	  gStats = getenv("FREERDP_H264_METAL_STATS") != NULL;
++	  if (!gWanted)
++		  return;
++	  @autoreleasepool
++	  {
++		  id<MTLDevice> device = MTLCreateSystemDefaultDevice();
++		  if (!device || !device.hasUnifiedMemory)
++		  {
++			  WLog_Print(log, WLOG_INFO, "no unified-memory Metal device, H.264 post-decode on CPU");
++			  return;
++		  }
++		  NSError* error = nil;
++		  /* integer arithmetic only: the math mode does not matter */
++		  MTLCompileOptions* options = [MTLCompileOptions new];
++		  id<MTLLibrary> library = [device newLibraryWithSource:kShaderSource
++		                                                options:options
++		                                                  error:&error];
++		  if (!library)
++		  {
++			  WLog_Print(log, WLOG_WARN, "Metal kernels did not compile: %s",
++			             error.localizedDescription.UTF8String);
++			  return;
++		  }
++		  for (size_t x = 0; x < KCOUNT; x++)
++		  {
++			  id<MTLFunction> fn =
++			      [library newFunctionWithName:[NSString stringWithUTF8String:kKernelNames[x]]];
++			  gPipelines[x] = fn ? [device newComputePipelineStateWithFunction:fn error:&error] : nil;
++			  if (!gPipelines[x])
++			  {
++				  WLog_Print(log, WLOG_WARN, "Metal pipeline %s failed", kKernelNames[x]);
++				  return;
++			  }
++		  }
++		  gQueue = [device newCommandQueue];
++		  if (!gQueue)
++			  return;
++		  gQueue.label = @"freerdp.h264.metal";
++		  gDevice = device;
++		  gAvailable = TRUE;
++		  WLog_Print(log, WLOG_INFO, "H.264 post-decode on the GPU (%s)", device.name.UTF8String);
++	  }
++	});
++}
++
++BOOL h264_metal_wanted(void)
++{
++	h264_metal_global_init();
++	return gWanted && gAvailable;
++}
++
++/* Mapped memory, kept between frames: mapping (wiring) tens of MB for the GPU on every frame
++ * costs more than the kernels. Entries cover the decoder's 4:4:4 planes (dropped by
++ * h264_metal_forget whenever they are reallocated or freed), the destination surface (gdi frees
++ * a surface's decoder context before its memory) and VideoToolbox's IOSurfaces (retained by the
++ * entry, so their memory cannot go away while mapped). */
++#define METAL_CACHE_SIZE 32
++
++typedef struct
++{
++	uintptr_t base, end;
++	void* buffer;   /* id<MTLBuffer>, retained (CFBridgingRetain) */
++	CFTypeRef owner; /* IOSurfaceRef or NULL, retained */
++	uint64_t used;
++} METAL_CACHE_ENTRY;
++
++@interface FreeRDPH264Metal : NSObject
++{
++  @public
++	wLog* log;
++	METAL_CACHE_ENTRY cache[METAL_CACHE_SIZE];
++	uint64_t clock;
++	id<MTLCommandBuffer> commandBuffer;
++	id<MTLComputeCommandEncoder> encoder;
++	/* statistics */
++	UINT64 flushes;
++	double gpuMs;
++	double waitMs;
++	double gpuMsMax;
++	double wrapMs;
++	UINT64 dispatches;
++	id<MTLCommandBuffer> submitted; /* committed by h264_metal_submit, not waited for yet */
++}
++@end
++
++@implementation FreeRDPH264Metal
++@end
++
++static void cache_clear(FreeRDPH264Metal* m, BOOL surfacesToo);
++
++void* h264_metal_new(wLog* log)
++{
++	if (!h264_metal_wanted())
++		return NULL;
++	FreeRDPH264Metal* m = [FreeRDPH264Metal new];
++	if (!m)
++		return NULL;
++	m->log = log;
++	return (__bridge_retained void*)m;
++}
++
++static void metal_reset(FreeRDPH264Metal* m)
++{
++	if (m->encoder)
++		[m->encoder endEncoding];
++	m->encoder = nil;
++	m->commandBuffer = nil;
++}
++
++void h264_metal_free(void* metal)
++{
++	if (!metal)
++		return;
++	FreeRDPH264Metal* m = (__bridge_transfer FreeRDPH264Metal*)metal;
++	/* Never leave GPU work running against memory that is about to be freed. Queued but
++	 * uncommitted work is dropped (nothing of it ran). */
++	metal_reset(m);
++	if (m->submitted)
++	{
++		[m->submitted waitUntilCompleted];
++		m->submitted = nil;
++	}
++	cache_clear(m, TRUE);
++	if (gStats && m->flushes)
++		WLog_Print(m->log, WLOG_WARN,
++		           "h264 metal: %" PRIu64 " flushes, GPU %.3f ms avg (max %.3f), wait %.3f ms avg, "
++		           "buffer mapping %.3f ms total, %.1f dispatches per flush",
++		           m->flushes, m->gpuMs / (double)m->flushes, m->gpuMsMax,
++		           m->waitMs / (double)m->flushes, (double)gWrapNs / 1e6,
++		           (double)m->dispatches / (double)m->flushes);
++}
++
++static FreeRDPH264Metal* metal_of(H264_CONTEXT* h264)
++{
++	if (!h264 || !h264->metal)
++		return nil;
++	return (__bridge FreeRDPH264Metal*)h264->metal;
++}
++
++static void cache_drop(METAL_CACHE_ENTRY* e)
++{
++	if (e->buffer)
++		CFRelease(e->buffer);
++	if (e->owner)
++		CFRelease(e->owner);
++	memset(e, 0, sizeof(*e));
++}
++
++static void cache_clear(FreeRDPH264Metal* m, BOOL surfacesToo)
++{
++	for (size_t x = 0; x < METAL_CACHE_SIZE; x++)
++	{
++		METAL_CACHE_ENTRY* e = &m->cache[x];
++		if (e->buffer && (surfacesToo || !e->owner))
++			cache_drop(e);
++	}
++}
++
++static id<MTLBuffer> cache_find(FreeRDPH264Metal* m, uintptr_t p, size_t length,
++                                uint32_t* offset, uint32_t* wrappedLength)
++{
++	for (size_t x = 0; x < METAL_CACHE_SIZE; x++)
++	{
++		METAL_CACHE_ENTRY* e = &m->cache[x];
++		if (e->buffer && (p >= e->base) && (p + length <= e->end) && (p + length >= p))
++		{
++			e->used = ++m->clock;
++			*offset = (uint32_t)(p - e->base);
++			*wrappedLength = (uint32_t)(p - e->base + length);
++			return (__bridge id<MTLBuffer>)e->buffer;
++		}
++	}
++	return nil;
++}
++
++static void cache_put(FreeRDPH264Metal* m, uintptr_t base, uintptr_t end, id<MTLBuffer> buffer,
++                      CFTypeRef owner)
++{
++	METAL_CACHE_ENTRY* slot = &m->cache[0];
++	for (size_t x = 0; x < METAL_CACHE_SIZE; x++)
++	{
++		METAL_CACHE_ENTRY* e = &m->cache[x];
++		if (!e->buffer)
++		{
++			slot = e;
++			break;
++		}
++		if (e->used < slot->used)
++			slot = e;
++	}
++	/* an evicted buffer that queued work still uses is retained by that command buffer;
++	 * queued work on an IOSurface also holds its CVPixelBuffer */
++	cache_drop(slot);
++	slot->base = base;
++	slot->end = end;
++	slot->buffer = (void*)CFBridgingRetain(buffer);
++	slot->owner = owner ? CFRetain(owner) : NULL;
++	slot->used = ++m->clock;
++}
++
++/* The memory [ptr, ptr + length) as a shared Metal buffer without copying: the buffer covers
++ * the whole pages around it (Metal needs page-aligned no-copy buffers) and *offset says where
++ * ptr is in it. The kernels only write inside the requested range. The caller keeps the memory
++ * alive until the work is flushed. */
++static id<MTLBuffer> metal_wrap(FreeRDPH264Metal* m, const void* ptr, size_t length,
++                                uint32_t* offset, uint32_t* wrappedLength)
++{
++	if (!ptr || (length == 0))
++		return nil;
++	id<MTLBuffer> cached = cache_find(m, (uintptr_t)ptr, length, offset, wrappedLength);
++	if (cached)
++		return cached;
++	const uintptr_t page = vm_page_size;
++	const uintptr_t p = (uintptr_t)ptr;
++	const uintptr_t base = p & ~(page - 1);
++	const uintptr_t end = (p + length + page - 1) & ~(page - 1);
++	if ((end - base) > UINT32_MAX)
++		return nil;
++	const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++	id<MTLBuffer> buffer = [gDevice newBufferWithBytesNoCopy:(void*)base
++	                                                  length:end - base
++	                                                 options:MTLResourceStorageModeShared
++	                                             deallocator:nil];
++	gWrapNs += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
++	if (!buffer)
++		return nil;
++	cache_put(m, base, end, buffer, NULL);
++	*offset = (uint32_t)(p - base);
++	*wrappedLength = (uint32_t)(p - base + length);
++	return buffer;
++}
++
++/* A decoded picture in an IOSurface: map the whole surface once (retained by the cache). */
++static void metal_map_surface(FreeRDPH264Metal* m, CVPixelBufferRef image)
++{
++	if (!image)
++		return;
++	IOSurfaceRef surface = CVPixelBufferGetIOSurface(image);
++	if (!surface)
++		return;
++	const uintptr_t base = (uintptr_t)IOSurfaceGetBaseAddress(surface);
++	const size_t size = IOSurfaceGetAllocSize(surface);
++	const uintptr_t page = vm_page_size;
++	if (!base || (size == 0) || (base & (page - 1)))
++		return;
++	uint32_t offset = 0, length = 0;
++	if (cache_find(m, base, size, &offset, &length))
++		return;
++	const uintptr_t end = (base + size + page - 1) & ~(page - 1);
++	id<MTLBuffer> buffer = [gDevice newBufferWithBytesNoCopy:(void*)base
++	                                                  length:end - base
++	                                                 options:MTLResourceStorageModeShared
++	                                             deallocator:nil];
++	if (buffer)
++		cache_put(m, base, end, buffer, surface);
++}
++
++/* Waits for a command buffer. The work is well under a millisecond; the completion
++ * notification behind waitUntilCompleted adds a few hundred microseconds to a few ms when the
++ * thread sleeps, so poll briefly first (bounded), then block. */
++static void metal_wait(id<MTLCommandBuffer> cb)
++{
++	const uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++	while (cb.status < MTLCommandBufferStatusCompleted)
++	{
++		if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start > 4000000ull)
++			break;
++		sched_yield();
++	}
++	[cb waitUntilCompleted];
++}
++
++static BOOL metal_begin(FreeRDPH264Metal* m)
++{
++	if (m->encoder)
++		return TRUE;
++	/* the command buffer retains the wrapped buffers until it completes */
++	m->commandBuffer = [gQueue commandBuffer];
++	if (!m->commandBuffer)
++		return FALSE;
++	/* serial dispatch: every dispatch sees the writes of the previous ones (the combine
++	 * passes overwrite each other's samples in a defined order) */
++	m->encoder = [m->commandBuffer computeCommandEncoderWithDispatchType:MTLDispatchTypeSerial];
++	if (!m->encoder)
++	{
++		m->commandBuffer = nil;
++		return FALSE;
++	}
++	return TRUE;
++}
++
++/* One tile of one rectangle's thread grid (mirrors struct J in the shader). */
++typedef struct
++{
++	uint32_t left, top, w, h; /* the rectangle */
++	uint32_t gx0, gy0, gw, gh; /* the tile, in the kernel's thread grid for that rectangle */
++} H264_METAL_JOB;
++
++#define METAL_TILE 64
++
++/* The thread grid of a kernel for a w x h rectangle (each kernel's loop bounds in prim_YUV). */
++static void kernel_grid(size_t kernel, uint32_t w, uint32_t h, uint32_t* gw, uint32_t* gh)
++{
++	switch (kernel)
++	{
++		case K444:
++			*gw = w + (w & 1);
++			*gh = h;
++			break;
++		case KLUMAUV:
++			*gw = (w + 1) / 2;
++			*gh = (h + 1) / 2;
++			break;
++		case KV1B:
++			*gw = w / 2;
++			*gh = h / 2;
++			break;
++		case KV2A:
++			*gw = (w + 1) / 2;
++			*gh = h;
++			break;
++		case KV2B:
++			*gw = (w + 3) / 4;
++			*gh = (h + 1) / 2;
++			break;
++		default: /* K420, KLUMAY, KV1A */
++			*gw = w;
++			*gh = h;
++			break;
++	}
++}
++
++typedef struct
++{
++	uint32_t left, top, right, bottom; /* exclusive */
++} METAL_AREA;
++
++/* Where a kernel writes for a rectangle: the rectangle, plus the column / row the CPU
++ * primitives also write next to an odd-sized one. */
++static METAL_AREA kernel_footprint(size_t kernel, const RECTANGLE_16* r)
++{
++	const uint32_t w = r->right - r->left, h = r->bottom - r->top;
++	METAL_AREA a = { r->left, r->top, r->right, r->bottom };
++	switch (kernel)
++	{
++		case K444:
++			a.right = r->left + w + (w & 1);
++			break;
++		case KLUMAUV:
++			a.right = r->left + 2 * ((w + 1) / 2);
++			a.bottom = r->top + 2 * ((h + 1) / 2);
++			break;
++		case KV2A:
++			a.right = MAX(a.right, r->left + 2 * ((w + 1) / 2));
++			break;
++		case KV2B:
++			a.right = MAX(a.right, r->left + 4 * ((w + 3) / 4) - 1);
++			a.bottom = MAX(a.bottom, r->top + 2 * ((h + 1) / 2));
++			break;
++		default:
++			break;
++	}
++	return a;
++}
++
++static BOOL areas_intersect(const METAL_AREA* a, const METAL_AREA* b)
++{
++	return (a->left < b->right) && (b->left < a->right) && (a->top < b->bottom) &&
++	       (b->top < a->bottom);
++}
++
++/* Dispatches `kernel` over rects[0..count) in one go: every rectangle tiled into jobs. */
++static BOOL metal_dispatch_batch(FreeRDPH264Metal* m, size_t kernel, const H264_METAL_PARAMS* p,
++                                 const RECTANGLE_16* rects, UINT32 count)
++{
++	size_t njobs = 0;
++	for (UINT32 x = 0; x < count; x++)
++	{
++		uint32_t gw = 0, gh = 0;
++		kernel_grid(kernel, rects[x].right - rects[x].left, rects[x].bottom - rects[x].top, &gw,
++		            &gh);
++		njobs += 1ull * ((gw + METAL_TILE - 1) / METAL_TILE) * ((gh + METAL_TILE - 1) / METAL_TILE);
++	}
++	if (njobs == 0)
++		return TRUE;
++	H264_METAL_JOB stackJobs[128];
++	H264_METAL_JOB* jobs = (njobs <= ARRAYSIZE(stackJobs)) ? stackJobs : calloc(njobs, sizeof(*jobs));
++	if (!jobs)
++		return FALSE;
++	size_t n = 0;
++	for (UINT32 x = 0; x < count; x++)
++	{
++		const RECTANGLE_16* r = &rects[x];
++		const uint32_t w = r->right - r->left, h = r->bottom - r->top;
++		uint32_t gw = 0, gh = 0;
++		kernel_grid(kernel, w, h, &gw, &gh);
++		for (uint32_t ty = 0; ty < gh; ty += METAL_TILE)
++			for (uint32_t tx = 0; tx < gw; tx += METAL_TILE)
++				jobs[n++] = (H264_METAL_JOB){ r->left, r->top, w, h, tx, ty,
++					                          MIN(METAL_TILE, gw - tx), MIN(METAL_TILE, gh - ty) };
++	}
++	m->dispatches++;
++	id<MTLComputePipelineState> pipe = gPipelines[kernel];
++	/* the passes write the same planes in a defined order */
++	[m->encoder memoryBarrierWithScope:MTLBarrierScopeBuffers];
++	[m->encoder setComputePipelineState:pipe];
++	[m->encoder setBytes:p length:sizeof(*p) atIndex:6];
++	const size_t bytes = n * sizeof(*jobs);
++	BOOL rc = TRUE;
++	if (bytes <= 4096)
++		[m->encoder setBytes:jobs length:bytes atIndex:7];
++	else
++	{
++		id<MTLBuffer> b = [gDevice newBufferWithBytes:jobs
++		                                       length:bytes
++		                                      options:MTLResourceStorageModeShared];
++		if (b)
++			[m->encoder setBuffer:b offset:0 atIndex:7];
++		else
++			rc = FALSE;
++	}
++	if (rc)
++	{
++		const NSUInteger tw = pipe.threadExecutionWidth;
++		const NSUInteger th = MAX(1, MIN(METAL_TILE, pipe.maxTotalThreadsPerThreadgroup / tw / 2));
++		[m->encoder dispatchThreads:MTLSizeMake(METAL_TILE, METAL_TILE, n)
++		      threadsPerThreadgroup:MTLSizeMake(tw, th, 1)];
++	}
++	if (jobs != stackJobs)
++		free(jobs);
++	return rc;
++}
++
++/* Runs the kernels of one pass over the rectangles. The CPU primitives process rectangles one
++ * after another and may write a column / row past an odd-sized rectangle; rectangles whose write
++ * areas do not touch are independent, so consecutive such rectangles share one dispatch per
++ * kernel (a server's 64x64 tiles: one dispatch for the whole frame); a rectangle that touches an
++ * earlier one of the batch starts the next batch (dispatches run in order). */
++static BOOL metal_run(FreeRDPH264Metal* m, const size_t* kernels, size_t nk,
++                      const H264_METAL_PARAMS* p, const RECTANGLE_16* rects, UINT32 count)
++{
++	if (count == 0)
++		return TRUE;
++	METAL_AREA* areas = calloc(count, sizeof(METAL_AREA));
++	if (!areas)
++		return FALSE;
++	for (UINT32 x = 0; x < count; x++)
++	{
++		METAL_AREA a = kernel_footprint(kernels[0], &rects[x]);
++		for (size_t k = 1; k < nk; k++)
++		{
++			const METAL_AREA b = kernel_footprint(kernels[k], &rects[x]);
++			a.left = MIN(a.left, b.left);
++			a.top = MIN(a.top, b.top);
++			a.right = MAX(a.right, b.right);
++			a.bottom = MAX(a.bottom, b.bottom);
++		}
++		areas[x] = a;
++	}
++	BOOL rc = TRUE;
++	UINT32 start = 0;
++	for (UINT32 x = 0; (x <= count) && rc; x++)
++	{
++		BOOL split = (x == count);
++		for (UINT32 y = start; !split && (y < x); y++)
++			split = areas_intersect(&areas[x], &areas[y]);
++		if (!split || (x == start))
++			continue;
++		for (size_t k = 0; (k < nk) && rc; k++)
++			rc = metal_dispatch_batch(m, kernels[k], p, &rects[start], x - start);
++		start = x;
++	}
++	free(areas);
++	return rc;
++}
++
++/* The planes of the decoded picture as buffers (bound at 0..2). */
++static BOOL metal_bind_source(FreeRDPH264Metal* m, const BYTE* const planes[3],
++                              const UINT32 strides[3], const size_t lengths[3],
++                              H264_METAL_PARAMS* p)
++{
++	uint32_t* off[3] = { &p->o0, &p->o1, &p->o2 };
++	uint32_t* len[3] = { &p->l0, &p->l1, &p->l2 };
++	for (size_t x = 0; x < 3; x++)
++	{
++		id<MTLBuffer> b = metal_wrap(m, planes[x], lengths[x], off[x], len[x]);
++		if (!b)
++			return FALSE;
++		[m->encoder setBuffer:b offset:0 atIndex:x];
++	}
++	p->s0 = strides[0];
++	p->s1 = strides[1];
++	p->s2 = strides[2];
++	return TRUE;
++}
++
++static BOOL metal_bind_dest(FreeRDPH264Metal* m, const BYTE* const planes[3], size_t count,
++                            size_t length, UINT32 stride, H264_METAL_PARAMS* p)
++{
++	uint32_t* off[3] = { &p->d0, &p->d1, &p->d2 };
++	uint32_t* len[3] = { &p->dl0, &p->dl1, &p->dl2 };
++	for (size_t x = 0; x < count; x++)
++	{
++		id<MTLBuffer> b = metal_wrap(m, planes[x], length, off[x], len[x]);
++		if (!b)
++			return FALSE;
++		[m->encoder setBuffer:b offset:0 atIndex:3 + x];
++	}
++	p->ds = stride;
++	return TRUE;
++}
++
++static BOOL metal_format_ok(DWORD DstFormat, uint32_t* alpha)
++{
++	switch (DstFormat)
++	{
++		case PIXEL_FORMAT_BGRX32:
++		case PIXEL_FORMAT_BGRA32:
++			*alpha = 0xFF;
++			return TRUE;
++		default:
++			return FALSE;
++	}
++}
++
++static size_t plane_length(UINT32 stride, UINT32 rows)
++{
++	return 1ull * stride * rows;
++}
++
++/* The decoded 4:2:0 picture (h264->pYUVData) as sources. */
++static BOOL metal_bind_decoded(FreeRDPH264Metal* m, H264_CONTEXT* h264, H264_METAL_PARAMS* p)
++{
++	if (!h264->pYUVData[0] || !h264->pYUVData[1] || !h264->pYUVData[2] || h264->yuv444)
++		return FALSE;
++	metal_map_surface(m, (CVPixelBufferRef)h264->image);
++	const UINT32 rows = h264->YUVHeight;
++	const UINT32 crows = (rows + 1) / 2;
++	const BYTE* planes[3] = { h264->pYUVData[0], h264->pYUVData[1], h264->pYUVData[2] };
++	const size_t lengths[3] = { plane_length(h264->iStride[0], rows),
++		                        plane_length(h264->iStride[1], crows),
++		                        plane_length(h264->iStride[2], crows) };
++	return metal_bind_source(m, planes, h264->iStride, lengths, p);
++}
++
++/* pool_decode's rectangle rules: clamp to the decoded height, skip a rectangle that
++ * intersects a later one. */
++static BOOL metal_rgb_rects(FreeRDPH264Metal* m, H264_CONTEXT* h264, size_t kernel,
++                            const RECTANGLE_16* rects, UINT32 count, H264_METAL_PARAMS* p)
++{
++	const UINT32 height = MIN(h264->height, h264->YUVHeight);
++	RECTANGLE_16 stackRects[64];
++	RECTANGLE_16* todo = (count <= ARRAYSIZE(stackRects)) ? stackRects : calloc(count, sizeof(*todo));
++	if (!todo)
++		return FALSE;
++	UINT32 n = 0;
++	for (UINT32 x = 0; x < count; x++)
++	{
++		BOOL skip = FALSE;
++		for (UINT32 y = x + 1; y < count; y++)
++		{
++			if (rectangles_intersects(&rects[x], &rects[y]))
++			{
++				skip = TRUE;
++				break;
++			}
++		}
++		if (skip)
++			continue;
++		RECTANGLE_16 r = rects[x];
++		if (r.top > height)
++			r.top = (UINT16)height;
++		if (r.bottom > height)
++			r.bottom = (UINT16)height;
++		if ((r.left >= r.right) || (r.top >= r.bottom))
++			continue;
++		todo[n++] = r;
++	}
++	const size_t kernels[] = { kernel };
++	const BOOL rc = metal_run(m, kernels, 1, p, todo, n);
++	if (todo != stackRects)
++		free(todo);
++	return rc;
++}
++
++BOOL h264_metal_yuv420_to_rgb(H264_CONTEXT* h264, const RECTANGLE_16* rects, UINT32 count,
++                              BYTE* pDstData, DWORD DstFormat, UINT32 nDstStep, UINT32 nDstHeight)
++{
++	FreeRDPH264Metal* m = metal_of(h264);
++	H264_METAL_PARAMS p = { 0 };
++	if (!m || !pDstData || (nDstStep % 4) || !metal_format_ok(DstFormat, &p.alpha))
++		return FALSE;
++	@autoreleasepool
++	{
++		const BOOL fresh = (m->encoder == nil);
++		if (!metal_begin(m))
++			return FALSE;
++		const BYTE* dst[3] = { pDstData, NULL, NULL };
++		if (!metal_bind_decoded(m, h264, &p) ||
++		    !metal_bind_dest(m, dst, 1, plane_length(nDstStep, nDstHeight), nDstStep, &p) ||
++		    (p.d0 % 4))
++		{
++			if (fresh)
++				metal_reset(m);
++			return FALSE;
++		}
++		return metal_rgb_rects(m, h264, K420, rects, count, &p);
++	}
++}
++
++BOOL h264_metal_yuv444_to_rgb(H264_CONTEXT* h264, const RECTANGLE_16* rects, UINT32 count,
++                              BYTE* pDstData, DWORD DstFormat, UINT32 nDstStep, UINT32 nDstHeight)
++{
++	FreeRDPH264Metal* m = metal_of(h264);
++	H264_METAL_PARAMS p = { 0 };
++	if (!m || !pDstData || (nDstStep % 4) || !metal_format_ok(DstFormat, &p.alpha))
++		return FALSE;
++	if (!h264->pYUV444Data[0] || !h264->pYUV444Data[1] || !h264->pYUV444Data[2])
++		return FALSE;
++	@autoreleasepool
++	{
++		const BOOL fresh = (m->encoder == nil);
++		if (!metal_begin(m))
++			return FALSE;
++		const BYTE* src[3] = { h264->pYUV444Data[0], h264->pYUV444Data[1], h264->pYUV444Data[2] };
++		const size_t lengths[3] = { h264->iYUV444Size[0], h264->iYUV444Size[1],
++			                        h264->iYUV444Size[2] };
++		const BYTE* dst[3] = { pDstData, NULL, NULL };
++		if (!metal_bind_source(m, src, h264->iYUV444Stride, lengths, &p) ||
++		    !metal_bind_dest(m, dst, 1, plane_length(nDstStep, nDstHeight), nDstStep, &p) ||
++		    (p.d0 % 4))
++		{
++			if (fresh)
++				metal_reset(m);
++			return FALSE;
++		}
++		return metal_rgb_rects(m, h264, K444, rects, count, &p);
++	}
++}
++
++BOOL h264_metal_combine(H264_CONTEXT* h264, avc444_frame_type type, const RECTANGLE_16* rects,
++                        UINT32 count)
++{
++	FreeRDPH264Metal* m = metal_of(h264);
++	H264_METAL_PARAMS p = { 0 };
++	if (!m)
++		return FALSE;
++	if (!h264->pYUV444Data[0] || !h264->pYUV444Data[1] || !h264->pYUV444Data[2] ||
++	    (h264->iYUV444Size[0] == 0))
++		return FALSE;
++	@autoreleasepool
++	{
++		const BOOL fresh = (m->encoder == nil);
++		if (!metal_begin(m))
++			return FALSE;
++		const BYTE* dst[3] = { h264->pYUV444Data[0], h264->pYUV444Data[1], h264->pYUV444Data[2] };
++		if (!metal_bind_decoded(m, h264, &p) ||
++		    !metal_bind_dest(m, dst, 3, h264->iYUV444Size[0], h264->iYUV444Stride[0], &p))
++		{
++			if (fresh)
++				metal_reset(m);
++			return FALSE;
++		}
++		/* yuv444_combine_work_callback: AVC444v2 reads the V half of the aux planes at a fixed
++		 * offset of the aligned width, capped at the aux luma stride */
++		const UINT32 width = h264->width;
++		p.tw = MIN(width + ((width % 32 != 0) ? 32 - width % 32 : 0), h264->iStride[0]);
++
++		size_t kernels[2] = { 0 };
++		switch (type)
++		{
++			case AVC444_LUMA:
++				kernels[0] = KLUMAY;
++				kernels[1] = KLUMAUV;
++				break;
++			case AVC444_CHROMAv1:
++				kernels[0] = KV1A;
++				kernels[1] = KV1B;
++				break;
++			case AVC444_CHROMAv2:
++				kernels[0] = KV2A;
++				kernels[1] = KV2B;
++				break;
++			default:
++				if (fresh)
++					metal_reset(m);
++				return FALSE;
++		}
++		RECTANGLE_16 stackRects[64];
++		RECTANGLE_16* todo =
++		    (count <= ARRAYSIZE(stackRects)) ? stackRects : calloc(count, sizeof(*todo));
++		if (!todo)
++		{
++			if (fresh)
++				metal_reset(m);
++			return FALSE;
++		}
++		UINT32 n = 0;
++		for (UINT32 x = 0; x < count; x++)
++		{
++			const RECTANGLE_16* r = &rects[x];
++			/* check_rect: the whole rectangle inside the decoded frame */
++			if ((r->right > h264->width) || (r->left > h264->width) ||
++			    (r->top > h264->height) || (r->bottom > h264->height))
++				continue;
++			if ((r->left >= r->right) || (r->top >= r->bottom))
++				continue;
++			todo[n++] = *r;
++		}
++		const BOOL rc = metal_run(m, kernels, 2, &p, todo, n);
++		if (todo != stackRects)
++			free(todo);
++		return rc;
++	}
++}
++
++void h264_metal_forget(H264_CONTEXT* h264)
++{
++	FreeRDPH264Metal* m = metal_of(h264);
++	if (!m)
++		return;
++	/* the memory is about to be reallocated or freed: let queued work finish first */
++	if (!h264_metal_flush(h264))
++		WLog_Print(m->log, WLOG_WARN, "GPU work failed before a buffer change");
++	cache_clear(m, FALSE);
++}
++
++BOOL h264_metal_submit(H264_CONTEXT* h264)
++{
++	FreeRDPH264Metal* m = metal_of(h264);
++	if (!m || !m->commandBuffer)
++		return TRUE;
++	/* keep the decoded picture out of VideoToolbox's buffer pool until the GPU has read it */
++	CVPixelBufferRef image = (CVPixelBufferRef)h264->image;
++	if (!image)
++		return h264_metal_flush(h264);
++	CVPixelBufferRetain(image);
++	[m->commandBuffer addCompletedHandler:^(__unused id<MTLCommandBuffer> cb) {
++	  CVPixelBufferRelease(image);
++	}];
++	[m->encoder endEncoding];
++	m->encoder = nil;
++	[m->commandBuffer commit];
++	m->submitted = m->commandBuffer;
++	m->commandBuffer = nil;
++	return TRUE;
++}
++
++void h264_metal_discard(H264_CONTEXT* h264)
++{
++	FreeRDPH264Metal* m = metal_of(h264);
++	if (!m)
++		return;
++	metal_reset(m); /* encoded, never committed: nothing of it runs */
++	/* the CPU is about to write what submitted work may still be writing: wait for it */
++	if (m->submitted)
++	{
++		[m->submitted waitUntilCompleted];
++		if (m->submitted.status != MTLCommandBufferStatusCompleted)
++			WLog_Print(m->log, WLOG_WARN,
++			           "GPU AVC444 combine failed; the picture recovers with the next update");
++		m->submitted = nil;
++	}
++}
++
++BOOL h264_metal_flush(H264_CONTEXT* h264)
++{
++	FreeRDPH264Metal* m = metal_of(h264);
++	if (!m || (!m->commandBuffer && !m->submitted))
++		return TRUE;
++	@autoreleasepool
++	{
++		id<MTLCommandBuffer> first = m->submitted;
++		id<MTLCommandBuffer> cb = m->commandBuffer;
++		m->submitted = nil;
++		if (cb)
++		{
++			[m->encoder endEncoding];
++			m->encoder = nil;
++			m->commandBuffer = nil;
++		}
++		const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++		if (cb)
++			[cb commit];
++		else
++			cb = first;
++		/* one queue: the last buffer completes after the earlier one */
++		metal_wait(cb);
++		if (first && (first != cb))
++			[first waitUntilCompleted];
++		const uint64_t t1 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++		if ((cb.status != MTLCommandBufferStatusCompleted) ||
++		    (first && (first.status != MTLCommandBufferStatusCompleted)))
++		{
++			NSError* err = cb.error ? cb.error : first.error;
++			WLog_Print(m->log, WLOG_WARN, "GPU H.264 post-decode failed (%s), using the CPU",
++			           err.localizedDescription.UTF8String);
++			return FALSE;
++		}
++		double gpu = (cb.GPUEndTime - cb.GPUStartTime) * 1000.0;
++		if (first && (first != cb))
++			gpu += (first.GPUEndTime - first.GPUStartTime) * 1000.0;
++		m->flushes++;
++		m->gpuMs += gpu;
++		m->gpuMsMax = MAX(m->gpuMsMax, gpu);
++		m->waitMs += (double)(t1 - t0) / 1e6;
++		if (gStats && (m->flushes % 600) == 0)
++			WLog_Print(m->log, WLOG_WARN,
++			           "h264 metal: %" PRIu64 " flushes, GPU %.3f ms avg (max %.3f), wait %.3f "
++			           "ms avg",
++			           m->flushes, m->gpuMs / (double)m->flushes, m->gpuMsMax,
++			           m->waitMs / (double)m->flushes);
++		return TRUE;
++	}
++}
+diff --git a/libfreerdp/codec/h264_videotoolbox.m b/libfreerdp/codec/h264_videotoolbox.m
+index 9c08f12..c50f971 100644
+--- a/libfreerdp/codec/h264_videotoolbox.m
++++ b/libfreerdp/codec/h264_videotoolbox.m
+@@ -448,6 +448,7 @@ static void videotoolbox_release_image(H264_CONTEXT *h264)
+ 		sys->image = nullptr;
+ 	}
+ 	sys->imageLocked = FALSE;
++	h264->image = nullptr;
+ 	for (size_t x = 0; x < 3; x++)
+ 	{
+ 		h264->pYUVData[x] = nullptr;
+@@ -597,12 +598,20 @@ static BOOL videotoolbox_ensure_session(H264_CONTEXT *h264, UINT32 ppsId)
+ 		CFRelease(format);
+ 		return FALSE;
+ 	}
+-	const void *keys[] = { kCVPixelBufferPixelFormatTypeKey };
+-	const void *values[] = { pixel };
++	/* Naru 0004: IOSurface-backed pictures, so the GPU post-decode path (h264_metal.m) can map
++	 * them once instead of per frame. The planes and their contents are the same. */
++	CFDictionaryRef surfaceProperties =
++	    CFDictionaryCreate(kCFAllocatorDefault, nullptr, nullptr, 0, &kCFTypeDictionaryKeyCallBacks,
++	                       &kCFTypeDictionaryValueCallBacks);
++	const void *keys[] = { kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferIOSurfacePropertiesKey };
++	const void *values[] = { pixel, surfaceProperties };
++	const CFIndex keyCount = (h264->metal && surfaceProperties) ? 2 : 1;
+ 	CFDictionaryRef attributes =
+-	    CFDictionaryCreate(kCFAllocatorDefault, keys, values, ARRAYSIZE(keys),
++	    CFDictionaryCreate(kCFAllocatorDefault, keys, values, keyCount,
+ 	                       &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+ 	CFRelease(pixel);
++	if (surfaceProperties)
++		CFRelease(surfaceProperties);
+ 	if (!attributes)
+ 	{
+ 		CFRelease(format);
+@@ -741,6 +750,7 @@ static BOOL videotoolbox_map_image(H264_CONTEXT *h264)
+ 	h264->yuv444 = yuv444;
+ 	h264->YUVWidth = (UINT32)width;
+ 	h264->YUVHeight = (UINT32)height;
++	h264->image = image; /* Naru 0004: the GPU path maps the picture's IOSurface */
+ 	return TRUE;
+ }
+ 
+diff --git a/libfreerdp/codec/yuv.c b/libfreerdp/codec/yuv.c
+index 83058cb..4e96b70 100644
+--- a/libfreerdp/codec/yuv.c
++++ b/libfreerdp/codec/yuv.c
+@@ -9,8 +9,22 @@
+ #include <freerdp/log.h>
+ #include <freerdp/codec/yuv.h>
+ 
++#include "h264.h"
++
++#if defined(__APPLE__)
++#include <dispatch/dispatch.h>
++#endif
++
+ #define TAG FREERDP_TAG("codec")
+ 
++/* Decoder work is split into horizontal bands of this many rows (a multiple of 16, so the AVC444
++ * auxiliary-view row blocks and the 4:2:0 chroma rows of every band start where they do for the
++ * whole rectangle: the output is identical to converting the rectangle in one piece). */
++#define YUV_BAND_ROWS 64
++/* Regions smaller than this many pixels in total are converted on the calling thread: handing
++ * them to worker threads costs more than the conversion. */
++#define YUV_INLINE_PIXELS (256u * 256u)
++
+ #if !defined(YUV_TILE_SIZE)
+ #error "YUV_TILE_SIZE must be defined to the size of a single YUV decoder block"
+ #endif
+@@ -379,6 +393,69 @@ static RECTANGLE_16 clamp(YUV_CONTEXT* WINPR_RESTRICT context,
+ 	return c;
+ }
+ 
++typedef struct
++{
++	PTP_WORK_CALLBACK cb;
++	BYTE* params;
++	size_t size;
++} YUV_JOBS;
++
++static void yuv_job_run(void* ctx, size_t index)
++{
++	const YUV_JOBS* jobs = ctx;
++	jobs->cb(nullptr, jobs->params + index * jobs->size, nullptr);
++}
++
++/* Runs count prepared work items (params[0..count-1], each size bytes) and returns when all are
++ * done. The calling thread runs small batches itself. On Apple platforms the batch goes to
++ * libdispatch (dispatch_apply_f: no per-item allocation, no shared lock); elsewhere to the WinPR
++ * pool. Upstream submitted one pool item per tile, and the pool's single CountdownEvent lock
++ * serialised the decoder thread with every worker (about half of the graphics thread's time at
++ * 1080p full-motion AVC444 was spent waiting for that lock). */
++WINPR_ATTR_NODISCARD
++static BOOL yuv_run_jobs(YUV_CONTEXT* WINPR_RESTRICT context, PTP_WORK_CALLBACK cb, void* params,
++                         size_t size, UINT32 count, UINT64 pixels)
++{
++	YUV_JOBS jobs = { .cb = cb, .params = params, .size = size };
++
++	WINPR_ASSERT(context);
++	WINPR_ASSERT(cb);
++	WINPR_ASSERT(params || (count == 0));
++
++	if (count == 0)
++		return TRUE;
++
++	if ((count == 1) || (pixels < YUV_INLINE_PIXELS))
++	{
++		for (UINT32 x = 0; x < count; x++)
++			yuv_job_run(&jobs, x);
++		return TRUE;
++	}
++
++#if defined(__APPLE__)
++	WINPR_UNUSED(context);
++	dispatch_apply_f(count, DISPATCH_APPLY_AUTO, &jobs, yuv_job_run);
++	return TRUE;
++#else
++	BOOL rc = TRUE;
++	UINT32 submitted = 0;
++	for (; submitted < count; submitted++)
++	{
++		if (!submit_object(&context->work_objects[submitted], cb, jobs.params + submitted * size,
++		                   context))
++		{
++			rc = FALSE;
++			break;
++		}
++	}
++	free_objects(context->work_objects, submitted);
++	/* whatever could not be queued runs here, so no part of the region is left out */
++	for (UINT32 x = submitted; x < count; x++)
++		yuv_job_run(&jobs, x);
++	return rc;
++#endif
++}
++
+ WINPR_ATTR_NODISCARD
+ static BOOL pool_decode(YUV_CONTEXT* WINPR_RESTRICT context, PTP_WORK_CALLBACK cb,
+                         const BYTE* WINPR_RESTRICT pYUVData[3], const UINT32 iStride[3],
+@@ -386,8 +463,8 @@ static BOOL pool_decode(YUV_CONTEXT* WINPR_RESTRICT context, PTP_WORK_CALLBACK c
+                         UINT32 nDstStep, const RECTANGLE_16* WINPR_RESTRICT regionRects,
+                         UINT32 numRegionRects)
+ {
+-	BOOL rc = FALSE;
+-	UINT32 waitCount = 0;
++	UINT32 count = 0;
++	UINT64 pixels = 0;
+ 	primitives_t* prims = primitives_get();
+ 
+ 	WINPR_ASSERT(context);
+@@ -415,47 +492,48 @@ static BOOL pool_decode(YUV_CONTEXT* WINPR_RESTRICT context, PTP_WORK_CALLBACK c
+ 		return TRUE;
+ 	}
+ 
+-	/* case where we use threads */
++	/* case where we use threads: every rectangle in bands of YUV_BAND_ROWS full-width rows, one
++	 * rectangle after the other: with an odd width the NEON 4:4:4 conversion also writes the
++	 * pixel right of the rectangle, which is the first pixel of an adjacent rectangle; doing
++	 * the rectangles in order makes that write (and so the output) deterministic */
+ 	for (UINT32 x = 0; x < numRegionRects; x++)
+ 	{
+-		RECTANGLE_16 r = clamp(context, &regionRects[x], yuvHeight);
++		const RECTANGLE_16 r = clamp(context, &regionRects[x], yuvHeight);
+ 
++		/* as upstream: a rectangle that intersects a later one is skipped */
+ 		if (intersects(x, regionRects, numRegionRects))
+ 			continue;
+ 
+-		while (r.left < r.right)
+-		{
+-			RECTANGLE_16 y = r;
+-			y.right = MIN(r.right, r.left + YUV_TILE_SIZE);
++		if (rectangle_is_empty(&r))
++			continue;
+ 
+-			while (y.top < y.bottom)
++		for (UINT32 top = r.top; top < r.bottom; top += YUV_BAND_ROWS)
++		{
++			if (count >= context->work_object_count)
+ 			{
+-				RECTANGLE_16 z = y;
+-
+-				if (context->work_object_count <= waitCount)
+-				{
+-					free_objects(context->work_objects, context->work_object_count);
+-					waitCount = 0;
+-				}
+-
+-				YUV_PROCESS_WORK_PARAM* cur = &context->work_dec_params[waitCount];
+-				z.bottom = MIN(z.bottom, z.top + YUV_TILE_SIZE);
+-				if (rectangle_is_empty(&z))
+-					continue;
+-				*cur = pool_decode_param(&z, context, pYUVData, iStride, DstFormat, dest, nDstStep);
+-				if (!submit_object(&context->work_objects[waitCount], cb, cur, context))
+-					goto fail;
+-				waitCount++;
+-				y.top += YUV_TILE_SIZE;
++				if (!yuv_run_jobs(context, cb, context->work_dec_params,
++				                  sizeof(YUV_PROCESS_WORK_PARAM), count, pixels))
++					return FALSE;
++				count = 0;
++				pixels = 0;
+ 			}
+ 
+-			r.left += YUV_TILE_SIZE;
++			RECTANGLE_16 band = r;
++			band.top = (UINT16)top;
++			band.bottom = (UINT16)MIN((UINT32)r.bottom, top + YUV_BAND_ROWS);
++			context->work_dec_params[count++] =
++			    pool_decode_param(&band, context, pYUVData, iStride, DstFormat, dest, nDstStep);
++			pixels += 1ull * (band.right - band.left) * (band.bottom - band.top);
+ 		}
++
++		if (!yuv_run_jobs(context, cb, context->work_dec_params, sizeof(YUV_PROCESS_WORK_PARAM),
++		                  count, pixels))
++			return FALSE;
++		count = 0;
++		pixels = 0;
+ 	}
+-	rc = TRUE;
+-fail:
+-	free_objects(context->work_objects, context->work_object_count);
+-	return rc;
++
++	return TRUE;
+ }
+ 
+ WINPR_ATTR_NODISCARD
+@@ -556,8 +634,8 @@ static BOOL pool_decode_rect(YUV_CONTEXT* WINPR_RESTRICT context, BYTE type,
+                              BYTE* WINPR_RESTRICT pYUVDstData[3], const UINT32 iDstStride[3],
+                              const RECTANGLE_16* WINPR_RESTRICT regionRects, UINT32 numRegionRects)
+ {
+-	BOOL rc = FALSE;
+-	UINT32 waitCount = 0;
++	UINT32 count = 0;
++	UINT64 pixels = 0;
+ 	PTP_WORK_CALLBACK cb = yuv444_combine_work_callback;
+ 	primitives_t* prims = primitives_get();
+ 
+@@ -579,29 +657,78 @@ static BOOL pool_decode_rect(YUV_CONTEXT* WINPR_RESTRICT context, BYTE type,
+ 		return TRUE;
+ 	}
+ 
+-	/* case where we use threads */
++	/* case where we use threads: each rectangle in bands of YUV_BAND_ROWS rows, one rectangle
++	 * after the other. The band height is a multiple of 16, so the AVC444v1 auxiliary row blocks
++	 * (16 rows, counted from the rectangle's top) and the 2x2 chroma blocks fall exactly where
++	 * they do for the whole rectangle, and bands of one rectangle never write the same row.
++	 * Rectangles are not combined concurrently: the combine writes a few samples past a
++	 * rectangle's right edge (vector read-modify-write of whole 2x2 / 4x1 groups), so two
++	 * adjacent rectangles in flight at once raced on those bytes (upstream ran one work item per
++	 * rectangle in parallel: nondeterministic output for adjacent rectangles). */
+ 	for (UINT32 x = 0; x < numRegionRects; x++)
+ 	{
+-		YUV_COMBINE_WORK_PARAM* current = nullptr;
++		const RECTANGLE_16* rect = &regionRects[x];
++
++		/* the callback rejects a rectangle outside the decoded frame as a whole: do it here,
++		 * before the bands of a partly valid rectangle would pass one by one */
++		if (!check_rect(context, rect, context->width, context->height))
++			continue;
++
++		if (rectangle_is_empty(rect))
++			continue;
+ 
+-		if (context->work_object_count <= waitCount)
++		for (UINT32 top = rect->top; top < rect->bottom; top += YUV_BAND_ROWS)
+ 		{
+-			free_objects(context->work_objects, context->work_object_count);
+-			waitCount = 0;
++			if (count >= context->work_object_count)
++			{
++				if (!yuv_run_jobs(context, cb, context->work_combined_params,
++				                  sizeof(YUV_COMBINE_WORK_PARAM), count, pixels))
++					return FALSE;
++				count = 0;
++				pixels = 0;
++			}
++
++			RECTANGLE_16 band = *rect;
++			band.top = (UINT16)top;
++			band.bottom = (UINT16)MIN((UINT32)rect->bottom, top + YUV_BAND_ROWS);
++			context->work_combined_params[count++] = pool_decode_rect_param(
++			    &band, context, type, pYUVData, iStride, pYUVDstData, iDstStride);
++			pixels += 1ull * (band.right - band.left) * (band.bottom - band.top);
+ 		}
+-		current = &context->work_combined_params[waitCount];
+-		*current = pool_decode_rect_param(&regionRects[x], context, type, pYUVData, iStride,
+-		                                  pYUVDstData, iDstStride);
+ 
+-		if (!submit_object(&context->work_objects[waitCount], cb, current, context))
+-			goto fail;
+-		waitCount++;
++		if (!yuv_run_jobs(context, cb, context->work_combined_params,
++		                  sizeof(YUV_COMBINE_WORK_PARAM), count, pixels))
++			return FALSE;
++		count = 0;
++		pixels = 0;
+ 	}
+ 
+-	rc = TRUE;
+-fail:
+-	free_objects(context->work_objects, context->work_object_count);
+-	return rc;
++	return TRUE;
++}
++
++BOOL yuv444_context_combine(YUV_CONTEXT* WINPR_RESTRICT context, BYTE type,
++                            const BYTE* WINPR_RESTRICT pYUVData[3], const UINT32 iStride[3],
++                            BYTE* WINPR_RESTRICT pYUVDstData[3], const UINT32 iDstStride[3],
++                            const RECTANGLE_16* WINPR_RESTRICT regionRects, UINT32 numRegionRects)
++{
++	WINPR_ASSERT(context);
++	if (context->encoder)
++	{
++		WLog_ERR(TAG, "YUV context set up for encoding, can not decode with it, aborting");
++		return FALSE;
++	}
++	return pool_decode_rect(context, type, pYUVData, iStride, pYUVDstData, iDstStride, regionRects,
++	                        numRegionRects);
++}
++
++BOOL yuv444_context_convert(YUV_CONTEXT* WINPR_RESTRICT context,
++                            const BYTE* WINPR_RESTRICT pYUVData[3], const UINT32 iStride[3],
++                            UINT32 yuvHeight, DWORD DstFormat, BYTE* WINPR_RESTRICT dest,
++                            UINT32 nDstStep, const RECTANGLE_16* WINPR_RESTRICT regionRects,
++                            UINT32 numRegionRects)
++{
++	return pool_decode(context, yuv444_process_work_callback, pYUVData, iStride, yuvHeight,
++	                   DstFormat, dest, nDstStep, regionRects, numRegionRects);
+ }
+ 
+ BOOL yuv444_context_decode(YUV_CONTEXT* WINPR_RESTRICT context, BYTE type,

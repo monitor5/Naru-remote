@@ -1,0 +1,603 @@
+Naru test bench: multi-monitor mode for the shadow "Sample" pattern subsystem.
+Applies on top of testbench/0001 + 0002 (vendor/FreeRDP-udp). Test server only.
+
+Naru-Scope: test-server
+
+- include/freerdp/server/shadow.h: rdpShadowSubsystem gains ClientLayout (appended): the whole
+  client monitor layout instead of only the primary's size.
+- shadow_disp.c: with ClientLayout the Display Control layout is passed whole (bounding box used
+  for the settle check); every monitor is logged; SHADOW_DISP_MAX_MONITORS (1..16) and
+  SHADOW_DISP_AREA_FACTOR (200..8192, both A and B) override the announced caps, to test clients
+  against small limits (the server's parser rejects NumMonitors > MaxNumMonitors).
+- shadow_client.c: in post-connect, a ClientLayout subsystem also gets the monitors of the
+  connection data (TS_UD_CS_MONITOR/_EX), as a multi-monitor host does at logon.
+- Sample/sample_shadow.c: SHADOW_PATTERN_MULTIMON=1 installs ClientLayout. The surface becomes
+  the bounding box (kept in monitors[n], selectedMonitor = n, so shadow_screen_resize uses it;
+  max 16384 a side, max 15 monitors); ResetGraphics lists the n monitors primary-relative as
+  the client sent them; each monitor region is painted in its own colour with a 4 px white
+  frame on its edges, its 1-based index (a bar under the primary's) and code rows G/H/I at
+  monitor-local y 288/304/320 (see the file header). The bar moves in 1024x64; the bar and
+  pointer sprite are restored from a copy of the static picture. Without the variable the
+  subsystem behaves as before (only the primary's size: the single-monitor fallback case).
+Run: build/multimon-tests/engine/mm-server.sh PORT [--single] [--max-monitors N] [--area-factor A]
+
+diff --git a/include/freerdp/server/shadow.h b/include/freerdp/server/shadow.h
+index f4204ed..5d9bca1 100644
+--- a/include/freerdp/server/shadow.h
++++ b/include/freerdp/server/shadow.h
+@@ -29,6 +29,7 @@
+ 
+ #include <freerdp/channels/wtsvc.h>
+ #include <freerdp/channels/channels.h>
++#include <freerdp/channels/disp.h>
+ 
+ #include <freerdp/server/encomsp.h>
+ #include <freerdp/server/remdesk.h>
+@@ -93,6 +94,12 @@ extern "C"
+ 	typedef BOOL (*pfnShadowClientResize)(rdpShadowSubsystem* subsystem, rdpShadowClient* client,
+ 	                                      UINT32 width, UINT32 height);
+ 
++	/* Naru test bench: a whole client monitor layout (Display Control or the connection's
++	 * monitor data), Left/Top relative to the primary. NULL = only ClientResize is used. */
++	typedef BOOL (*pfnShadowClientLayout)(rdpShadowSubsystem* subsystem, rdpShadowClient* client,
++	                                      const DISPLAY_CONTROL_MONITOR_LAYOUT* monitors,
++	                                      UINT32 count);
++
+ 	typedef BOOL (*pfnShadowSynchronizeEvent)(rdpShadowSubsystem* subsystem,
+ 	                                          rdpShadowClient* client, UINT32 flags);
+ 	typedef BOOL (*pfnShadowKeyboardEvent)(rdpShadowSubsystem* subsystem, rdpShadowClient* client,
+@@ -331,6 +338,7 @@ extern "C"
+ 		    ClipboardProvide; /** @since version 3.34.0 */
+ 
+ 		WINPR_ATTR_NODISCARD pfnShadowClientResize ClientResize; /** @since version 3.34.0 */
++		WINPR_ATTR_NODISCARD pfnShadowClientLayout ClientLayout; /* Naru test bench */
+ 	};
+ 
+ /* Definition of message between subsystem and clients */
+diff --git a/server/shadow/Sample/sample_shadow.c b/server/shadow/Sample/sample_shadow.c
+index 941282e..b03f1d4 100644
+--- a/server/shadow/Sample/sample_shadow.c
++++ b/server/shadow/Sample/sample_shadow.c
+@@ -31,6 +31,15 @@
+  *                              the invalid region) stays ~1024x256 at any desktop size
+  *   SHADOW_PATTERN_AUDIO=1     a 440 Hz rdpsnd test tone (48 kHz stereo PCM)
+  *   SHADOW_PATTERN_STATS=N     log render statistics every N seconds (default 5, 0 = off)
++ *   SHADOW_PATTERN_MULTIMON=1  Naru multi-monitor test: follow the client's whole monitor layout
++ *                              (connection data and Display Control): the surface becomes the
++ *                              bounding box (up to 16384 px a side), ResetGraphics lists the
++ *                              monitors (primary relative), and each monitor region is painted
++ *                              in its own colour with its 1-based index, a white frame 4 px
++ *                              inside its edges and three code rows at monitor-local y 288..335:
++ *                              G = 0x4D4D0000 | index << 8 | primary << 7 | count,
++ *                              H = width << 16 | height, I = (left + 32768) << 16 | (top + 32768).
++ *                              The bar moves in 1024x64 at the surface's top-left ("small").
+  *
+  * Layout (all cells 16x16 px, white = 1, black = 0, most significant bit left):
+  *   y   0.. 47  rows A,B,C x 32 cells: A = frame number, B = render time (low 32 bits of
+@@ -71,6 +80,24 @@
+ #define SAMPLE_AUDIO_RATE 48000
+ #define SAMPLE_AUDIO_CHANNELS 2
+ #define SAMPLE_MSG_RESIZE 0x5A01
++#define SAMPLE_MSG_LAYOUT 0x5A02
++#define SAMPLE_MM_MAX_SIDE 16384
++
++/* monitor colours by index (also known to the probe's checker) */
++static const BYTE sample_mm_colors[8][3] = { { 180, 40, 40 },  { 40, 160, 60 },  { 40, 70, 190 },
++	                                         { 200, 120, 30 }, { 130, 50, 170 }, { 30, 150, 150 },
++	                                         { 140, 140, 40 }, { 200, 80, 140 } };
++/* 3x5 digits */
++static const BYTE sample_digits[10][5] = { { 7, 5, 5, 5, 7 }, { 2, 6, 2, 2, 7 }, { 7, 1, 7, 4, 7 },
++	                                       { 7, 1, 7, 1, 7 }, { 5, 5, 7, 1, 1 }, { 7, 4, 7, 1, 7 },
++	                                       { 7, 4, 7, 5, 7 }, { 7, 1, 1, 1, 1 }, { 7, 5, 7, 5, 7 },
++	                                       { 7, 5, 7, 1, 7 } };
++
++typedef struct
++{
++	UINT32 count;
++	DISPLAY_CONTROL_MONITOR_LAYOUT monitors[16];
++} sampleLayoutMsg;
+ #define CELL 16
+ #define BAR_Y 192
+ #define BAR_W 16
+@@ -212,6 +239,59 @@ static BOOL sample_shadow_client_resize(rdpShadowSubsystem* subsystem,
+ 	                         (void*)(UINT_PTR)packed, nullptr);
+ }
+ 
++/* Naru test bench: a whole layout (several monitors); one monitor is an ordinary resize */
++WINPR_ATTR_NODISCARD
++static BOOL sample_shadow_client_layout(rdpShadowSubsystem* subsystem, rdpShadowClient* client,
++                                        const DISPLAY_CONTROL_MONITOR_LAYOUT* monitors,
++                                        UINT32 count)
++{
++	if (!monitors || (count == 0))
++		return FALSE;
++	if (count == 1)
++		return sample_shadow_client_resize(subsystem, client, monitors[0].Width,
++		                                   monitors[0].Height);
++	if (count > 15) /* monitors[count] holds the bounding box */
++		count = 15;
++	INT64 x0 = monitors[0].Left;
++	INT64 y0 = monitors[0].Top;
++	INT64 x1 = x0 + monitors[0].Width;
++	INT64 y1 = y0 + monitors[0].Height;
++	for (UINT32 i = 0; i < count; i++)
++	{
++		const DISPLAY_CONTROL_MONITOR_LAYOUT* m = &monitors[i];
++		if ((m->Width < 200) || (m->Height < 200) || (m->Width > 8192) || (m->Height > 8192))
++		{
++			WLog_WARN(TAG, "layout refused: monitor %" PRIu32 " is %" PRIu32 "x%" PRIu32, i,
++			          m->Width, m->Height);
++			return FALSE;
++		}
++		x0 = MIN(x0, m->Left);
++		y0 = MIN(y0, m->Top);
++		x1 = MAX(x1, m->Left + (INT64)m->Width);
++		y1 = MAX(y1, m->Top + (INT64)m->Height);
++	}
++	if ((x1 - x0 > SAMPLE_MM_MAX_SIDE) || (y1 - y0 > SAMPLE_MM_MAX_SIDE))
++	{
++		WLog_WARN(TAG, "layout refused: bounding box %" PRId64 "x%" PRId64 " > %d", x1 - x0,
++		          y1 - y0, SAMPLE_MM_MAX_SIDE);
++		return FALSE;
++	}
++	sampleLayoutMsg* msg = calloc(1, sizeof(sampleLayoutMsg));
++	if (!msg)
++		return FALSE;
++	msg->count = count;
++	memcpy(msg->monitors, monitors, sizeof(DISPLAY_CONTROL_MONITOR_LAYOUT) * count);
++	WLog_INFO(TAG, "the client asks for %" PRIu32 " monitors, bounding box %" PRId64 "x%" PRId64
++	               " at (%" PRId64 ",%" PRId64 ")",
++	          count, x1 - x0, y1 - y0, x0, y0);
++	if (!MessageQueue_Post(subsystem->MsgPipe->In, nullptr, SAMPLE_MSG_LAYOUT, msg, nullptr))
++	{
++		free(msg);
++		return FALSE;
++	}
++	return TRUE;
++}
++
+ WINPR_ATTR_NODISCARD
+ static UINT32 sample_shadow_enum_monitors(MONITOR_DEF* monitors, UINT32 maxMonitors)
+ {
+@@ -279,9 +359,10 @@ static void sample_motion_background(rdpShadowSurface* surface, UINT32 x0, UINT3
+ 	}
+ }
+ 
+-static void sample_static(rdpShadowSurface* surface)
++static void sample_static(rdpShadowSurface* surface, BOOL background)
+ {
+-	sample_fill(surface, 0, 0, surface->width, surface->height, 0x40, 0x40, 0x40);
++	if (background)
++		sample_fill(surface, 0, 0, surface->width, surface->height, 0x40, 0x40, 0x40);
+ 	for (UINT32 i = 0; i < 8; i++)
+ 		sample_fill(surface, i * 64, 112, 64, 64, sample_patches[i][0], sample_patches[i][1],
+ 		            sample_patches[i][2]);
+@@ -308,6 +389,88 @@ static void sample_static(rdpShadowSurface* surface)
+ 	}
+ }
+ 
++static void sample_row_at(rdpShadowSurface* surface, UINT32 x, UINT32 y, UINT32 value)
++{
++	for (UINT32 bit = 0; bit < 32; bit++)
++	{
++		const BOOL one = (value >> (31 - bit)) & 1;
++		const BYTE v = one ? 0xFF : 0x00;
++		sample_fill(surface, x + bit * CELL, y, CELL, CELL, v, v, v);
++	}
++}
++
++static void sample_digit(rdpShadowSurface* surface, UINT32 x, UINT32 y, UINT32 d, UINT32 scale)
++{
++	for (UINT32 r = 0; r < 5; r++)
++		for (UINT32 c = 0; c < 3; c++)
++			if (sample_digits[d % 10][r] & (4 >> c))
++				sample_fill(surface, x + c * scale, y + r * scale, scale, scale, 0xFF, 0xFF, 0xFF);
++}
++
++/* multi-monitor picture: dead area, then each monitor in its colour with frame, index, codes */
++static void sample_static_multimon(sampleShadowSubsystem* subsystem, rdpShadowSurface* surface)
++{
++	sample_fill(surface, 0, 0, surface->width, surface->height, 0x10, 0x10, 0x10);
++	for (UINT32 i = 0; i < subsystem->mmCount; i++)
++	{
++		const UINT32 x = subsystem->mm[i].x;
++		const UINT32 y = subsystem->mm[i].y;
++		const UINT32 w = subsystem->mm[i].w;
++		const UINT32 h = subsystem->mm[i].h;
++		const BYTE* c = sample_mm_colors[i % 8];
++		sample_fill(surface, x, y, w, h, c[0], c[1], c[2]);
++		sample_fill(surface, x, y, w, 4, 0xFF, 0xFF, 0xFF);
++		sample_fill(surface, x, y + h - 4, w, 4, 0xFF, 0xFF, 0xFF);
++		sample_fill(surface, x, y, 4, h, 0xFF, 0xFF, 0xFF);
++		sample_fill(surface, x + w - 4, y, 4, h, 0xFF, 0xFF, 0xFF);
++		const UINT32 scale = 32;
++		const UINT32 dx = x + w / 2 - 3 * scale / 2;
++		const UINT32 dy = y + h / 2 - 5 * scale / 2;
++		sample_digit(surface, dx, dy, i + 1, scale);
++		if (subsystem->mm[i].primary)
++			sample_fill(surface, dx, dy + 6 * scale, 3 * scale, scale / 2, 0xFF, 0xFF, 0xFF);
++		sample_row_at(surface, x + 16, y + 288,
++		              0x4D4D0000u | (i << 8) | (subsystem->mm[i].primary ? 0x80u : 0u) |
++		                  subsystem->mmCount);
++		sample_row_at(surface, x + 16, y + 304, (w << 16) | h);
++		sample_row_at(surface, x + 16, y + 320,
++		              ((UINT32)(subsystem->mm[i].left + 32768) << 16) |
++		                  (UINT32)(subsystem->mm[i].top + 32768));
++	}
++}
++
++static void sample_keep_static(sampleShadowSubsystem* subsystem, const rdpShadowSurface* surface)
++{
++	const size_t need = (size_t)surface->scanline * surface->height;
++	if (need > subsystem->staticSize)
++	{
++		BYTE* p = realloc(subsystem->staticCopy, need);
++		if (!p)
++			return;
++		subsystem->staticCopy = p;
++		subsystem->staticSize = need;
++	}
++	memcpy(subsystem->staticCopy, surface->data, need);
++}
++
++/* restore a rectangle of the static picture (multi-monitor mode) */
++static void sample_restore(sampleShadowSubsystem* subsystem, rdpShadowSurface* surface, UINT32 x,
++                           UINT32 y, UINT32 w, UINT32 h)
++{
++	if (!subsystem->staticCopy || (x >= surface->width) || (y >= surface->height))
++		return;
++	if (x + w > surface->width)
++		w = surface->width - x;
++	if (y + h > surface->height)
++		h = surface->height - y;
++	for (UINT32 yy = y; yy < y + h; yy++)
++	{
++		const size_t off = (size_t)yy * surface->scanline + (size_t)x * 4;
++		if (off + (size_t)w * 4 <= subsystem->staticSize)
++			memcpy(&surface->data[off], &subsystem->staticCopy[off], (size_t)w * 4);
++	}
++}
++
+ static void sample_row(rdpShadowSurface* surface, UINT32 row, UINT32 value)
+ {
+ 	for (UINT32 bit = 0; bit < 32; bit++)
+@@ -390,7 +553,9 @@ static void sample_apply_resize(sampleShadowSubsystem* subsystem, UINT32 packed)
+ 	rdpShadowServer* server = subsystem->base.server;
+ 	const UINT32 width = packed >> 16;
+ 	const UINT32 height = packed & 0xFFFF;
+-	if ((server->surface->width == width) && (server->surface->height == height))
++	const BOOL wasMulti = subsystem->mmCount > 0;
++	subsystem->mmCount = 0;
++	if ((server->surface->width == width) && (server->surface->height == height) && !wasMulti)
+ 		return;
+ 	sample_set_monitor(&subsystem->base, width, height);
+ 	if (!shadow_screen_resize(server->screen))
+@@ -399,6 +564,66 @@ static void sample_apply_resize(sampleShadowSubsystem* subsystem, UINT32 packed)
+ 		WLog_INFO(TAG, "surface resized to %" PRIu32 "x%" PRIu32, width, height);
+ }
+ 
++static void sample_apply_layout(sampleShadowSubsystem* subsystem, const sampleLayoutMsg* msg)
++{
++	rdpShadowServer* server = subsystem->base.server;
++	const UINT32 n = msg->count;
++	INT32 x0 = msg->monitors[0].Left;
++	INT32 y0 = msg->monitors[0].Top;
++	INT32 x1 = x0 + (INT32)msg->monitors[0].Width;
++	INT32 y1 = y0 + (INT32)msg->monitors[0].Height;
++	for (UINT32 i = 0; i < n; i++)
++	{
++		const DISPLAY_CONTROL_MONITOR_LAYOUT* m = &msg->monitors[i];
++		x0 = MIN(x0, m->Left);
++		y0 = MIN(y0, m->Top);
++		x1 = MAX(x1, m->Left + (INT32)m->Width);
++		y1 = MAX(y1, m->Top + (INT32)m->Height);
++	}
++	const UINT32 width = (UINT32)(x1 - x0);
++	const UINT32 height = (UINT32)(y1 - y0);
++	rdpShadowSubsystem* base = &subsystem->base;
++	subsystem->mmCount = n;
++	for (UINT32 i = 0; i < n; i++)
++	{
++		const DISPLAY_CONTROL_MONITOR_LAYOUT* m = &msg->monitors[i];
++		subsystem->mm[i].x = (UINT32)(m->Left - x0);
++		subsystem->mm[i].y = (UINT32)(m->Top - y0);
++		subsystem->mm[i].w = m->Width;
++		subsystem->mm[i].h = m->Height;
++		subsystem->mm[i].left = m->Left;
++		subsystem->mm[i].top = m->Top;
++		subsystem->mm[i].primary = (m->Flags & DISPLAY_CONTROL_MONITOR_PRIMARY) != 0;
++		/* ResetGraphics lists the monitors relative to the primary, as the client sent them */
++		base->monitors[i].left = m->Left;
++		base->monitors[i].top = m->Top;
++		base->monitors[i].right = m->Left + (INT32)m->Width - 1;
++		base->monitors[i].bottom = m->Top + (INT32)m->Height - 1;
++		base->monitors[i].flags = subsystem->mm[i].primary ? 1 : 0;
++	}
++	/* the surface follows monitors[selectedMonitor]: the bounding box, kept after the list */
++	base->monitors[n].left = 0;
++	base->monitors[n].top = 0;
++	base->monitors[n].right = (INT32)width - 1;
++	base->monitors[n].bottom = (INT32)height - 1;
++	base->monitors[n].flags = 1;
++	base->numMonitors = n;
++	base->selectedMonitor = n;
++	base->virtualScreen = base->monitors[n];
++	if ((server->surface->width == width) && (server->surface->height == height))
++	{
++		WLog_INFO(TAG, "%" PRIu32 "-monitor layout with an unchanged %" PRIu32 "x%" PRIu32
++		               " desktop: repainted, no resize",
++		          n, width, height);
++		return;
++	}
++	if (!shadow_screen_resize(server->screen))
++		WLog_ERR(TAG, "the surface could not take %" PRIu32 "x%" PRIu32, width, height);
++	else
++		WLog_INFO(TAG, "surface resized to %" PRIu32 "x%" PRIu32 " for %" PRIu32 " monitors",
++		          width, height, n);
++}
++
+ static DWORD WINAPI sample_shadow_thread(LPVOID arg)
+ {
+ 	sampleShadowSubsystem* subsystem = arg;
+@@ -477,6 +702,14 @@ static DWORD WINAPI sample_shadow_thread(LPVOID arg)
+ 				LeaveCriticalSection(&server->surface->lock);
+ 				repaint = TRUE;
+ 			}
++			if (message.id == SAMPLE_MSG_LAYOUT)
++			{
++				EnterCriticalSection(&server->surface->lock);
++				sample_apply_layout(subsystem, (const sampleLayoutMsg*)message.wParam);
++				LeaveCriticalSection(&server->surface->lock);
++				free(message.wParam);
++				repaint = TRUE;
++			}
+ 			if (message.Free)
+ 				message.Free(&message);
+ 		}
+@@ -499,13 +732,18 @@ static DWORD WINAPI sample_shadow_thread(LPVOID arg)
+ 		frame++;
+ 		RECTANGLE_16 dirty = WINPR_C_ARRAY_INIT;
+ 		EnterCriticalSection(&surface->lock);
++		const BOOL multimon = subsystem->mmCount > 0;
+ 		UINT32 motionH = (surface->height > BAR_Y) ? surface->height - BAR_Y : 0;
+-		if (small && (motionH > 64))
++		if ((small || multimon) && (motionH > 64))
+ 			motionH = 64;
+ 		const BOOL repainted = repaint;
+ 		if (repaint)
+ 		{
+-			sample_static(surface);
++			if (multimon)
++				sample_static_multimon(subsystem, surface);
++			sample_static(surface, !multimon);
++			if (multimon)
++				sample_keep_static(subsystem, surface);
+ 			sample_rect_union(&dirty, 0, 0, surface->width, surface->height, surface);
+ 			repaint = FALSE;
+ 		}
+@@ -519,17 +757,23 @@ static DWORD WINAPI sample_shadow_thread(LPVOID arg)
+ 		}
+ 		else
+ 		{
+-			sample_motion_background(surface, barX, BAR_Y, BAR_W, motionH, FALSE, frame);
++			if (multimon)
++				sample_restore(subsystem, surface, barX, BAR_Y, BAR_W, motionH);
++			else
++				sample_motion_background(surface, barX, BAR_Y, BAR_W, motionH, FALSE, frame);
+ 			sample_rect_union(&dirty, barX, BAR_Y, BAR_W, motionH, surface);
+ 			const UINT32 px = lastPointer >> 16;
+ 			const UINT32 py = lastPointer & 0xFFFF;
+ 			if (py >= BAR_Y)
+ 			{
+-				sample_motion_background(surface, px, py, SPRITE, SPRITE, FALSE, frame);
++				if (multimon)
++					sample_restore(subsystem, surface, px, py, SPRITE, SPRITE);
++				else
++					sample_motion_background(surface, px, py, SPRITE, SPRITE, FALSE, frame);
+ 				sample_rect_union(&dirty, px, py, SPRITE, SPRITE, surface);
+ 			}
+ 		}
+-		barX = (UINT32)((frame * 8) % ((small ? MIN(1024u, surface->width) : surface->width) - BAR_W));
++		barX = (UINT32)((frame * 8) % (((small || multimon) ? MIN(1024u, surface->width) : surface->width) - BAR_W));
+ 		sample_fill(surface, barX, BAR_Y, BAR_W, motionH, 0xFF, 0xFF, 0xFF);
+ 		sample_rect_union(&dirty, barX, BAR_Y, BAR_W, motionH, surface);
+ 		{
+@@ -643,6 +887,13 @@ static int sample_shadow_subsystem_init(rdpShadowSubsystem* arg)
+ 	sample_size(&width, &height);
+ 	sample_set_monitor(&subsystem->base, width, height);
+ 	subsystem->base.ClientResize = sample_shadow_client_resize;
++	// NOLINTNEXTLINE(concurrency-mt-unsafe)
++	const char* mm = getenv("SHADOW_PATTERN_MULTIMON");
++	if (mm && (atoi(mm) != 0))
++	{
++		subsystem->base.ClientLayout = sample_shadow_client_layout;
++		WLog_INFO(TAG, "multi-monitor test mode: following whole client layouts");
++	}
+ 
+ 	AUDIO_FORMAT* formats = audio_formats_new(1);
+ 	if (formats)
+@@ -716,6 +967,7 @@ static void sample_shadow_subsystem_free(rdpShadowSubsystem* arg)
+ 		return;
+ 
+ 	(void)sample_shadow_subsystem_uninit(arg);
++	free(subsystem->staticCopy);
+ 	free(subsystem);
+ }
+ 
+diff --git a/server/shadow/Sample/sample_shadow.h b/server/shadow/Sample/sample_shadow.h
+index cc03f07..4ab8715 100644
+--- a/server/shadow/Sample/sample_shadow.h
++++ b/server/shadow/Sample/sample_shadow.h
+@@ -37,6 +37,18 @@ extern "C"
+ 		UINT32 pointer; /* x << 16 | y, last pointer position from a client */
+ 		UINT32 keys;    /* key presses */
+ 		UINT32 clicks;  /* mouse button presses */
++
++		/* Naru test bench, multi-monitor mode (SHADOW_PATTERN_MULTIMON=1); render thread only.
++		 * Monitor rectangles in surface coordinates, in the client's order. */
++		UINT32 mmCount;
++		struct
++		{
++			UINT32 x, y, w, h;
++			INT32 left, top; /* as the client sent them (primary relative) */
++			BOOL primary;
++		} mm[16];
++		BYTE* staticCopy; /* the static picture, to restore what the bar / sprite covered */
++		size_t staticSize;
+ 	};
+ 
+ 	FREERDP_API WINPR_ATTR_NODISCARD const char* ShadowSubsystemName(void);
+diff --git a/server/shadow/shadow_client.c b/server/shadow/shadow_client.c
+index 62e6fad..431f401 100644
+--- a/server/shadow/shadow_client.c
++++ b/server/shadow/shadow_client.c
+@@ -624,6 +624,37 @@ static BOOL shadow_client_post_connect(freerdp_peer* peer)
+ 		return FALSE;
+ 
+ 	shadow_client_mark_invalid(client, 0, nullptr);
++
++	/* Naru test bench: a subsystem that follows whole layouts also takes the monitors of the
++	 * connection data (TS_UD_CS_MONITOR / _EX), as a multi-monitor host does at logon */
++	{
++		const UINT32 count = freerdp_settings_get_uint32(settings, FreeRDP_MonitorCount);
++		if (subsystem->ClientLayout && client->mayInteract && (count > 1) && (count <= 16))
++		{
++			DISPLAY_CONTROL_MONITOR_LAYOUT layout[16] = WINPR_C_ARRAY_INIT;
++			for (UINT32 i = 0; i < count; i++)
++			{
++				const rdpMonitor* m =
++				    freerdp_settings_get_pointer_array(settings, FreeRDP_MonitorDefArray, i);
++				layout[i].Flags = m->is_primary ? DISPLAY_CONTROL_MONITOR_PRIMARY : 0;
++				layout[i].Left = m->x;
++				layout[i].Top = m->y;
++				layout[i].Width = (UINT32)m->width;
++				layout[i].Height = (UINT32)m->height;
++				layout[i].PhysicalWidth = m->attributes.physicalWidth;
++				layout[i].PhysicalHeight = m->attributes.physicalHeight;
++				layout[i].Orientation = m->attributes.orientation;
++				layout[i].DesktopScaleFactor = m->attributes.desktopScaleFactor;
++				layout[i].DeviceScaleFactor = m->attributes.deviceScaleFactor;
++				WLog_INFO(TAG, "connection data monitor %" PRIu32 ": %s(%" PRId32 ",%" PRId32
++				               ") %" PRId32 "x%" PRId32 " scale %" PRIu32,
++				          i, m->is_primary ? "primary " : "", m->x, m->y, m->width, m->height,
++				          m->attributes.desktopScaleFactor);
++			}
++			if (!subsystem->ClientLayout(subsystem, client, layout, count))
++				WLog_WARN(TAG, "the subsystem refused the connection's monitor layout");
++		}
++	}
+ 	authStatus = -1;
+ 
+ 	const char* Username = freerdp_settings_get_string(settings, FreeRDP_Username);
+diff --git a/server/shadow/shadow_disp.c b/server/shadow/shadow_disp.c
+index d129953..3184827 100644
+--- a/server/shadow/shadow_disp.c
++++ b/server/shadow/shadow_disp.c
+@@ -18,6 +18,9 @@
+ 
+ #include <freerdp/config.h>
+ 
++#include <stdlib.h>
++#include <string.h>
++
+ #include <winpr/assert.h>
+ #include <winpr/synch.h>
+ #include <winpr/sysinfo.h>
+@@ -57,8 +60,23 @@ typedef struct
+ 	UINT32 height;
+ 	UINT64 received;
+ 	UINT64 applied;
++	/* Naru test bench: the whole layout, for subsystems with ClientLayout */
++	DISPLAY_CONTROL_MONITOR_LAYOUT monitors[SHADOW_DISP_MAX_MONITORS];
++	UINT32 count;
+ } ShadowDisp;
+ 
++/* Naru test bench: SHADOW_DISP_MAX_MONITORS / SHADOW_DISP_AREA_FACTOR override the caps the
++ * server announces (to test clients against small limits) */
++static UINT32 shadow_disp_env(const char* name, UINT32 def, UINT32 lo, UINT32 hi)
++{
++	// NOLINTNEXTLINE(concurrency-mt-unsafe)
++	const char* v = getenv(name);
++	if (!v)
++		return def;
++	const long n = strtol(v, nullptr, 10);
++	return ((n >= (long)lo) && (n <= (long)hi)) ? (UINT32)n : def;
++}
++
+ /* the client's desktop size; only a hint for when to apply the next layout, read from
+  * another thread */
+ static void shadow_disp_client_size(const ShadowDisp* sd, UINT32* width, UINT32* height)
+@@ -105,6 +123,9 @@ static DWORD WINAPI shadow_disp_thread(LPVOID arg)
+ 		const BOOL pending = sd->pending;
+ 		const UINT32 width = sd->width;
+ 		const UINT32 height = sd->height;
++		DISPLAY_CONTROL_MONITOR_LAYOUT monitors[SHADOW_DISP_MAX_MONITORS];
++		const UINT32 count = sd->count;
++		memcpy(monitors, sd->monitors, sizeof(monitors));
+ 		sd->pending = FALSE;
+ 		LeaveCriticalSection(&sd->lock);
+ 
+@@ -115,7 +136,12 @@ static DWORD WINAPI shadow_disp_thread(LPVOID arg)
+ 		UINT32 oldHeight = 0;
+ 		shadow_disp_client_size(sd, &oldWidth, &oldHeight);
+ 
+-		if (!subsystem->ClientResize(subsystem, client, width, height))
++		if (subsystem->ClientLayout)
++		{
++			if (!subsystem->ClientLayout(subsystem, client, monitors, count))
++				WLog_WARN(TAG, "cannot follow the client's %" PRIu32 "-monitor layout", count);
++		}
++		else if (!subsystem->ClientResize(subsystem, client, width, height))
+ 			WLog_WARN(TAG, "cannot follow the client to %" PRIu32 "x%" PRIu32, width, height);
+ 
+ 		const UINT64 start = GetTickCount64();
+@@ -163,11 +189,33 @@ static UINT shadow_disp_monitor_layout(DispServerContext* context,
+ 		}
+ 	}
+ 
++	/* the bounding box (what a ClientLayout subsystem makes the desktop) */
++	INT64 x0 = monitor->Left;
++	INT64 y0 = monitor->Top;
++	INT64 x1 = x0 + monitor->Width;
++	INT64 y1 = y0 + monitor->Height;
++	for (UINT32 x = 0; x < pdu->NumMonitors; x++)
++	{
++		const DISPLAY_CONTROL_MONITOR_LAYOUT* m = &pdu->Monitors[x];
++		x0 = MIN(x0, m->Left);
++		y0 = MIN(y0, m->Top);
++		x1 = MAX(x1, m->Left + (INT64)m->Width);
++		y1 = MAX(y1, m->Top + (INT64)m->Height);
++		WLog_INFO(TAG, "layout monitor %" PRIu32 ": %s(%" PRId32 ",%" PRId32 ") %" PRIu32 "x%" PRIu32
++		               " scale %" PRIu32 "/%" PRIu32 " %" PRIu32 "x%" PRIu32 "mm",
++		          x, (m->Flags & DISPLAY_CONTROL_MONITOR_PRIMARY) ? "primary " : "", m->Left,
++		          m->Top, m->Width, m->Height, m->DesktopScaleFactor, m->DeviceScaleFactor,
++		          m->PhysicalWidth, m->PhysicalHeight);
++	}
++	const BOOL layout = client->subsystem->ClientLayout != nullptr;
++
+ 	/* the newest layout replaces one that was not applied yet */
+ 	EnterCriticalSection(&sd->lock);
+ 	sd->pending = TRUE;
+-	sd->width = monitor->Width;
+-	sd->height = monitor->Height;
++	sd->width = layout ? (UINT32)(x1 - x0) : monitor->Width;
++	sd->height = layout ? (UINT32)(y1 - y0) : monitor->Height;
++	sd->count = MIN(pdu->NumMonitors, SHADOW_DISP_MAX_MONITORS);
++	memcpy(sd->monitors, pdu->Monitors, sizeof(DISPLAY_CONTROL_MONITOR_LAYOUT) * sd->count);
+ 	sd->received++;
+ 	(void)SetEvent(sd->event);
+ 	LeaveCriticalSection(&sd->lock);
+@@ -221,9 +269,10 @@ BOOL shadow_client_disp_init(rdpShadowClient* client)
+ 
+ 	disp->custom = sd;
+ 	disp->rdpcontext = &client->context;
+-	disp->MaxNumMonitors = SHADOW_DISP_MAX_MONITORS;
+-	disp->MaxMonitorAreaFactorA = SHADOW_DISP_MAX_SIDE;
+-	disp->MaxMonitorAreaFactorB = SHADOW_DISP_MAX_SIDE;
++	disp->MaxNumMonitors =
++	    shadow_disp_env("SHADOW_DISP_MAX_MONITORS", SHADOW_DISP_MAX_MONITORS, 1, SHADOW_DISP_MAX_MONITORS);
++	disp->MaxMonitorAreaFactorA = shadow_disp_env("SHADOW_DISP_AREA_FACTOR", SHADOW_DISP_MAX_SIDE, 200, SHADOW_DISP_MAX_SIDE);
++	disp->MaxMonitorAreaFactorB = disp->MaxMonitorAreaFactorA;
+ 	disp->DispMonitorLayout = shadow_disp_monitor_layout;
+ #endif
+ 	return TRUE;

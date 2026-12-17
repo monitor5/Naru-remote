@@ -1,0 +1,1436 @@
+Naru patch 0011: colour metadata and HDR / wide-gamut HEVC to sRGB (VideoToolbox backend)
+
+The VideoToolbox decoder reads what the stream says about its colour (CoreMedia's format
+description from the SPS VUI: bit depth, chroma format, range, primaries, transfer, matrix) and
+exposes it (H264_CONTEXT_OPTION_COLOUR / _COLOUR_PATH, FREERDP_HEVC_CONTEXT_OPTION_*).
+- H.264 and every 8-bit SDR HEVC stream (everything Windows sends): unchanged, bit for bit
+  (MS-RDPEGFX full-range BT.709, FreeRDP's integer conversion; the VUI is not used).
+- HEVC that says PQ or HLG, or 10-bit BT.2020 / P3: decoded at 10 bits (x420/x444) and converted
+  to the 8-bit sRGB surface honouring the VUI: EOTF, gamut map to BT.709, tone map (reference
+  white 203 nits, identity to 0.9 x, roll-off to 1000 nits), 4x4 ordered dither; on the CPU
+  (h264_colour.c, tables + dispatch_apply) or the GPU (h264_metal.m kernel kHdr).
+- h264_context_convert_hdr / freerdp_hevc_context_convert_hdr: the last picture of such a stream
+  as PQ BT.2020 RGB10A2, for an EDR presentation path (H264_CONTEXT_OPTION_HDR_OUTPUT).
+Details, decision table and measurements: build/handoff/hdr.md. Depends on 0001 and 0004.
+diff --git a/include/freerdp/codec/h264.h b/include/freerdp/codec/h264.h
+index 8edb914..789bbf7 100644
+--- a/include/freerdp/codec/h264.h
++++ b/include/freerdp/codec/h264.h
+@@ -71,8 +71,39 @@ extern "C"
+ 		H264_CONTEXT_OPTION_HEVC444,   /** with H264_CONTEXT_OPTION_HEVC: the stream is HEVC 4:4:4
+ 		                                  (Range Extensions), select a subsystem that can decode it,
+ 		                                  fails if none can, decoder only */
++		H264_CONTEXT_OPTION_COLOUR,      /** Naru: get only, the colour description the stream
++		                                    signals (SPS VUI), packed: see H264_COLOUR_* below;
++		                                    0 until a picture was decoded, decoder only */
++		H264_CONTEXT_OPTION_COLOUR_PATH, /** Naru: get only, how the decoder turns the stream into
++		                                    8-bit sRGB: a H264_COLOUR_PATH value */
++		H264_CONTEXT_OPTION_HDR_OUTPUT,  /** Naru: set to non-zero to let h264_context_convert_hdr
++		                                    read the last decoded HDR picture (the regions of the
++		                                    last decompress call are kept), decoder only */
+ 	} H264_CONTEXT_OPTION;
+ 
++	/** Naru: H264_CONTEXT_OPTION_COLOUR packing. Code points are ITU-T H.273 as signalled in the
++	 *  SPS VUI (2 = unspecified, also when the VUI has no colour description). */
++#define H264_COLOUR_MATRIX(v) ((v) & 0xFFu)            /**< matrix_coeffs (0 = identity/RGB) */
++#define H264_COLOUR_TRANSFER(v) (((v) >> 8) & 0xFFu)   /**< transfer (16 = PQ, 18 = HLG) */
++#define H264_COLOUR_PRIMARIES(v) (((v) >> 16) & 0xFFu) /**< colour_primaries (9 = BT.2020) */
++#define H264_COLOUR_BIT_DEPTH(v) ((((v) >> 24) & 0x0Fu) + 8u) /**< luma bit depth */
++#define H264_COLOUR_FULL_RANGE(v) (((v) >> 28) & 0x01u)       /**< video_full_range_flag */
++#define H264_COLOUR_CHROMA(v) (((v) >> 29) & 0x03u) /**< chroma_format_idc, 1 = 4:2:0, 3 = 4:4:4 */
++#define H264_COLOUR_VALID(v) (((v) >> 31) & 0x01u)  /**< a stream was described */
++
++	/** Naru: H264_CONTEXT_OPTION_COLOUR_PATH values. */
++	typedef enum
++	{
++		H264_COLOUR_PATH_NONE = 0, /**< nothing decoded yet */
++		H264_COLOUR_PATH_RDP = 1,  /**< MS-RDPEGFX convention: full-range BT.709 8-bit, FreeRDP's
++		                              integer conversion; the VUI is not used (every H.264 stream
++		                              and every 8-bit SDR HEVC stream) */
++		H264_COLOUR_PATH_SDR_GAMUT = 2, /**< wide-gamut SDR (10-bit BT.2020 / P3): decoded at 10
++		                                   bits, the VUI honoured, gamut mapped to sRGB */
++		H264_COLOUR_PATH_HDR_TONEMAP = 3 /**< PQ / HLG: decoded at 10 bits, the VUI honoured,
++		                                    tone mapped and gamut mapped to sRGB */
++	} H264_COLOUR_PATH;
++
+ 	FREERDP_API void free_h264_metablock(RDPGFX_H264_METABLOCK* meta);
+ 
+ 	WINPR_ATTR_NODISCARD
+@@ -82,6 +113,22 @@ extern "C"
+ 	WINPR_ATTR_NODISCARD
+ 	FREERDP_API UINT32 h264_context_get_option(H264_CONTEXT* h264, H264_CONTEXT_OPTION option);
+ 
++	/** Naru: the regions of the last decompress call of a context in the HDR paths
++	 *  (H264_COLOUR_PATH_SDR_GAMUT / _HDR_TONEMAP, with H264_CONTEXT_OPTION_HDR_OUTPUT set), for
++	 *  an HDR (EDR) presentation path. Two 32-bit words per pixel (MTLPixelFormatRG32Uint):
++	 *  [0] PQ-encoded BT.2020 R'G'B' 10:10:10:2 (R bits 0-9, G 10-19, B 20-29, 3 in bits 30-31:
++	 *  the layout of MTLPixelFormatRGB10A2Unorm), [1] the BGRX value at the same pixel of pSdr
++	 *  (the surface the decompress call wrote, i.e. the SDR conversion; 0 if pSdr is NULL).
++	 *  Pixel (x, y) of the picture goes to pDst[(y + dy) * nDstStride + 2 * (x + dx)], nDstStride
++	 *  in 32-bit words; rectangles are clipped to nDstWidth x nDstHeight after the offset.
++	 *  Returns FALSE (nothing written) when the last decompress produced no such picture. Call
++	 *  it on the decoding thread, before the next decompress call. */
++	WINPR_ATTR_NODISCARD
++	FREERDP_API BOOL h264_context_convert_hdr(H264_CONTEXT* h264, UINT32* pDst, UINT32 nDstStride,
++	                                          INT32 dx, INT32 dy, UINT32 nDstWidth,
++	                                          UINT32 nDstHeight, const BYTE* pSdr,
++	                                          UINT32 nSdrStep);
++
+ 	/** Compress an image region as AVC420.
+ 	 *
+ 	 *  @return \b <0 for an error, \b 0 when there is no output, \b 1 when output was
+diff --git a/include/freerdp/codec/hevc.h b/include/freerdp/codec/hevc.h
+index 715e9cc..870e858 100644
+--- a/include/freerdp/codec/hevc.h
++++ b/include/freerdp/codec/hevc.h
+@@ -46,7 +46,10 @@ extern "C"
+ 		FREERDP_HEVC_CONTEXT_OPTION_RATECONTROL, /**< a FREERDP_HEVC_RATECONTROL value */
+ 		FREERDP_HEVC_CONTEXT_OPTION_BITRATE,     /**< target bitrate in bit/s */
+ 		FREERDP_HEVC_CONTEXT_OPTION_USAGETYPE, /**< the encoder's usage (good quality, realtime) */
+-		FREERDP_HEVC_CONTEXT_OPTION_HW_ACCEL   /**< hardware acceleration support */
++		FREERDP_HEVC_CONTEXT_OPTION_HW_ACCEL,  /**< hardware acceleration support */
++		FREERDP_HEVC_CONTEXT_OPTION_COLOUR,      /**< Naru: H264_CONTEXT_OPTION_COLOUR */
++		FREERDP_HEVC_CONTEXT_OPTION_COLOUR_PATH, /**< Naru: H264_CONTEXT_OPTION_COLOUR_PATH */
++		FREERDP_HEVC_CONTEXT_OPTION_HDR_OUTPUT   /**< Naru: H264_CONTEXT_OPTION_HDR_OUTPUT */
+ 	} FREERDP_HEVC_CONTEXT_OPTION;
+ 
+ 	/** @brief Set a codec option
+@@ -74,6 +77,13 @@ extern "C"
+ 	FREERDP_API UINT32 freerdp_hevc_context_get_option(FREERDP_HEVC_CONTEXT* hevc,
+ 	                                                   FREERDP_HEVC_CONTEXT_OPTION option);
+ 
++	/** @brief Naru: h264_context_convert_hdr for a HEVC decoder context */
++	WINPR_ATTR_NODISCARD
++	FREERDP_API BOOL freerdp_hevc_context_convert_hdr(FREERDP_HEVC_CONTEXT* hevc, UINT32* pDst,
++	                                                  UINT32 nDstStride, INT32 dx, INT32 dy,
++	                                                  UINT32 nDstWidth, UINT32 nDstHeight,
++	                                                  const BYTE* pSdr, UINT32 nSdrStep);
++
+ 	/** @brief Compress a framebuffer image with HEVC
+ 	 *
+ 	 * @param hevc A pointer to a HEVC context to use, must not be NULL
+diff --git a/libfreerdp/codec/CMakeLists.txt b/libfreerdp/codec/CMakeLists.txt
+index a3d979a..0ec378f 100644
+--- a/libfreerdp/codec/CMakeLists.txt
++++ b/libfreerdp/codec/CMakeLists.txt
+@@ -237,6 +237,8 @@ endif()
+ 
+ if(WITH_APPLE_VIDEOTOOLBOX)
+   list(APPEND CODEC_SRCS h264_videotoolbox.m h264_metal.m h264_metal.h)
++  # Naru 0011: HDR / wide-gamut HEVC to sRGB
++  list(APPEND CODEC_SRCS h264_colour.c h264_colour.h)
+   # Naru 0004: GPU post-decode (Metal compute) next to the VideoToolbox decoder
+   set_source_files_properties(h264_metal.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+   find_library(METAL_FRAMEWORK Metal REQUIRED)
+diff --git a/libfreerdp/codec/h264.c b/libfreerdp/codec/h264.c
+index 4aa4283..150a9b7 100644
+--- a/libfreerdp/codec/h264.c
++++ b/libfreerdp/codec/h264.c
+@@ -37,7 +37,9 @@
+ 
+ #if defined(WITH_APPLE_VIDEOTOOLBOX)
+ #include "h264_metal.h"
++#include "h264_colour.h"
+ #define H264_HAVE_METAL 1
++#define H264_HAVE_COLOUR 1
+ #endif
+ 
+ #define TAG FREERDP_TAG("codec")
+@@ -215,6 +217,52 @@ static BOOL yuv444_planes_decode(H264_CONTEXT* h264, DWORD DstFormat, BYTE* pDst
+ 	return TRUE;
+ }
+ 
++#if defined(H264_HAVE_COLOUR)
++/* Naru 0011: the regions of this decompress call, for h264_context_convert_hdr */
++WINPR_ATTR_NODISCARD
++static BOOL h264_keep_hdr_rects(H264_CONTEXT* h264, const RECTANGLE_16* rects, UINT32 count)
++{
++	h264->hdrRectCount = 0;
++	if (!h264->hdrOutput || (count == 0))
++		return TRUE;
++	if (count > h264->hdrRectCapacity)
++	{
++		RECTANGLE_16* tmp = realloc(h264->hdrRects, sizeof(RECTANGLE_16) * count);
++		if (!tmp)
++			return FALSE;
++		h264->hdrRects = tmp;
++		h264->hdrRectCapacity = count;
++	}
++	memcpy(h264->hdrRects, rects, sizeof(RECTANGLE_16) * count);
++	h264->hdrRectCount = count;
++	return TRUE;
++}
++#endif
++
++BOOL h264_context_convert_hdr(H264_CONTEXT* h264, UINT32* pDst, UINT32 nDstStride, INT32 dx,
++                              INT32 dy, UINT32 nDstWidth, UINT32 nDstHeight, const BYTE* pSdr,
++                              UINT32 nSdrStep)
++{
++	if (!h264 || h264->Compressor || !pDst)
++		return FALSE;
++#if defined(H264_HAVE_COLOUR)
++	if (!h264->hdrOutput || (h264->hdrRectCount == 0) || !h264->image ||
++	    (h264->colour.path < H264_COLOUR_PATH_SDR_GAMUT))
++		return FALSE;
++	return h264_colour_to_pq(h264, h264->hdrRects, h264->hdrRectCount, pDst, nDstStride, dx, dy,
++	                         nDstWidth, nDstHeight, pSdr, nSdrStep);
++#else
++	WINPR_UNUSED(nDstStride);
++	WINPR_UNUSED(pSdr);
++	WINPR_UNUSED(nSdrStep);
++	WINPR_UNUSED(dx);
++	WINPR_UNUSED(dy);
++	WINPR_UNUSED(nDstWidth);
++	WINPR_UNUSED(nDstHeight);
++	return FALSE;
++#endif
++}
++
+ INT32 avc420_decompress(H264_CONTEXT* h264, const BYTE* pSrcData, UINT32 SrcSize, BYTE* pDstData,
+                         DWORD DstFormat, UINT32 nDstStep, UINT32 nDstWidth, UINT32 nDstHeight,
+                         const RECTANGLE_16* regionRects, UINT32 numRegionRects)
+@@ -245,6 +293,27 @@ INT32 h26X_decompress(H264_CONTEXT* h264, const BYTE* pSrcData, UINT32 SrcSize,
+ 	if (status < 0)
+ 		return status;
+ 
++#if defined(H264_HAVE_COLOUR)
++	/* Naru 0011: HDR / wide-gamut HEVC, a 10-bit picture converted to sRGB */
++	if (h264->colour.path >= H264_COLOUR_PATH_SDR_GAMUT)
++	{
++		if (!h264_keep_hdr_rects(h264, regionRects, numRegionRects))
++			return -1002;
++		if (h264->metal)
++		{
++			if (h264_metal_colour_to_rgb(h264, regionRects, numRegionRects, pDstData, DstFormat,
++			                             nDstStep, nDstHeight) &&
++			    h264_metal_flush(h264))
++				return 1;
++			h264_metal_discard(h264); /* the CPU does (or redoes) all of it */
++		}
++		if (!h264_colour_to_rgb(h264, regionRects, numRegionRects, pDstData, DstFormat, nDstStep))
++			return -1002;
++		return 1;
++	}
++	h264->hdrRectCount = 0;
++#endif
++
+ 	if (h264->yuv444)
+ 	{
+ 		if (!yuv444_planes_decode(h264, DstFormat, pDstData, nDstStep, regionRects, numRegionRects))
+@@ -1254,6 +1323,7 @@ void h264_context_free(H264_CONTEXT* h264)
+ 	h264_buffers_free(h264);
+ 
+ 	yuv_context_free(h264->yuv);
++	free(h264->hdrRects);
+ 	free(h264);
+ }
+ 
+@@ -1348,6 +1418,14 @@ BOOL h264_context_set_option(H264_CONTEXT* h264, H264_CONTEXT_OPTION option, UIN
+ 			           hevc444 ? "4:4:4" : "4:2:0");
+ 			return FALSE;
+ 		}
++		case H264_CONTEXT_OPTION_HDR_OUTPUT:
++			h264->hdrOutput = (value != 0);
++			if (!h264->hdrOutput)
++				h264->hdrRectCount = 0;
++			return TRUE;
++		case H264_CONTEXT_OPTION_COLOUR:
++		case H264_CONTEXT_OPTION_COLOUR_PATH:
++			return FALSE; /* read only */
+ 		default:
+ 			WLog_Print(h264->log, WLOG_WARN, "Unknown H264_CONTEXT_OPTION[0x%08" PRIx32 "]",
+ 			           option);
+@@ -1376,6 +1454,20 @@ UINT32 h264_context_get_option(H264_CONTEXT* h264, H264_CONTEXT_OPTION option)
+ 			return h264->hevc ? 1 : 0;
+ 		case H264_CONTEXT_OPTION_HEVC444:
+ 			return h264->hevc444 ? 1 : 0;
++		case H264_CONTEXT_OPTION_COLOUR:
++		{
++			const H264_COLOUR* c = &h264->colour;
++			if (!c->valid)
++				return 0;
++			return (UINT32)c->matrix | ((UINT32)c->transfer << 8) | ((UINT32)c->primaries << 16) |
++			       ((UINT32)(MIN(MAX(c->bitDepth, 8), 23) - 8) << 24) |
++			       ((UINT32)(c->fullRange ? 1 : 0) << 28) | ((UINT32)(c->chroma & 3) << 29) |
++			       (1u << 31);
++		}
++		case H264_CONTEXT_OPTION_COLOUR_PATH:
++			return h264->colour.path;
++		case H264_CONTEXT_OPTION_HDR_OUTPUT:
++			return h264->hdrOutput ? 1 : 0;
+ 		default:
+ 			WLog_Print(h264->log, WLOG_WARN, "Unknown H264_CONTEXT_OPTION[0x%08" PRIx32 "]",
+ 			           option);
+diff --git a/libfreerdp/codec/h264.h b/libfreerdp/codec/h264.h
+index 9e91313..bedd2a6 100644
+--- a/libfreerdp/codec/h264.h
++++ b/libfreerdp/codec/h264.h
+@@ -30,6 +30,23 @@ extern "C"
+ {
+ #endif
+ 
++	/** Naru 0011: the colour description of the current stream (h264_colour.c). In the HDR
++	 *  paths (path >= H264_COLOUR_PATH_SDR_GAMUT) the subsystem hands over a 10-bit picture:
++	 *  pYUVData[0] = Y (16-bit samples, the value in the top bits), pYUVData[1] = interleaved
++	 *  CbCr (16-bit pairs), pYUVData[2] = NULL, chroma subsampled by 2 in both directions for
++	 *  4:2:0 (chroma 1) or not at all for 4:4:4 (chroma 3); yuv444 is FALSE. */
++	typedef struct
++	{
++		BYTE valid;     /**< a stream was described */
++		BYTE bitDepth;  /**< luma bit depth (8 when not signalled) */
++		BYTE chroma;    /**< chroma_format_idc: 1 = 4:2:0, 3 = 4:4:4 */
++		BYTE fullRange; /**< video_full_range_flag as signalled */
++		BYTE primaries; /**< ITU-T H.273 code points as signalled, 2 = unspecified */
++		BYTE transfer;
++		BYTE matrix;
++		BYTE path; /**< H264_COLOUR_PATH */
++	} H264_COLOUR;
++
+ 	typedef BOOL (*pfnH264SubsystemInit)(H264_CONTEXT* h264);
+ 	typedef void (*pfnH264SubsystemUninit)(H264_CONTEXT* h264);
+ 
+@@ -99,6 +116,14 @@ extern "C"
+ 		               *   NULL when the CPU does it */
+ 		void* image;  /**< Naru: the subsystem's current decoded picture (CVPixelBufferRef for
+ 		               *   VideoToolbox, borrowed; NULL if none), valid like pYUVData */
++
++		/* Naru 0011 (colour): what the stream signals and how it is converted. Set by the
++		 * subsystem with the decoded picture. */
++		H264_COLOUR colour;
++		BOOL hdrOutput;          /**< H264_CONTEXT_OPTION_HDR_OUTPUT */
++		RECTANGLE_16* hdrRects;  /**< the last decompress call's regions (hdrOutput only) */
++		UINT32 hdrRectCount;
++		UINT32 hdrRectCapacity;
+ 	};
+ 
+ 	WINPR_ATTR_NODISCARD
+diff --git a/libfreerdp/codec/h264_colour.c b/libfreerdp/codec/h264_colour.c
+new file mode 100644
+index 0000000..8a7c18f
+--- /dev/null
++++ b/libfreerdp/codec/h264_colour.c
+@@ -0,0 +1,551 @@
++/**
++ * FreeRDP: A Remote Desktop Protocol Implementation
++ * H.264/HEVC colour description and HDR / wide-gamut conversion to sRGB (VideoToolbox backend)
++ *
++ * Naru patch 0011. See h264_colour.h.
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#include <freerdp/config.h>
++
++#include <math.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include <winpr/assert.h>
++#include <winpr/synch.h>
++#include <freerdp/codec/color.h>
++
++#include "h264_colour.h"
++
++#if defined(__APPLE__)
++#include <dispatch/dispatch.h>
++#endif
++
++/* source linear RGB -> BT.709 / BT.2020 linear RGB (from the primaries' xy, D65) */
++static const float kBT2020toBT709[9] = { 1.660491002f,  -0.587641139f, -0.072849863f,
++	                                     -0.124550475f, 1.132899897f,  -0.008349423f,
++	                                     -0.018150763f, -0.100578898f, 1.118729661f };
++static const float kP3toBT709[9] = { 1.224940176f,  -0.224940176f, 0.0f,
++	                                 -0.042056955f, 1.042056955f,  0.0f,
++	                                 -0.019637555f, -0.078636046f, 1.098273600f };
++static const float kBT709toBT2020[9] = { 0.627403896f, 0.329283038f, 0.043313066f,
++	                                     0.069097289f, 0.919540395f, 0.011362316f,
++	                                     0.016391439f, 0.088013308f, 0.895595253f };
++static const float kP3toBT2020[9] = { 0.753833034f,  0.198597369f, 0.047569597f,
++	                                  0.045743849f,  0.941777220f, 0.012478931f,
++	                                  -0.001210340f, 0.017601717f, 0.983608623f };
++static const float kIdentity[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
++
++/* 4x4 ordered dither (Bayer), thresholds in 1/256 of an 8-bit step: (16 b + 8) */
++static const BYTE kBayer4[4][4] = { { 8, 136, 40, 168 },
++	                                { 200, 72, 232, 104 },
++	                                { 56, 184, 24, 152 },
++	                                { 248, 120, 216, 88 } };
++
++BYTE h264_colour_choose_path(const H264_COLOUR* colour, BOOL hevc)
++{
++	WINPR_ASSERT(colour);
++	/* H.264 (AVC420 / AVC444) is the MS-RDPEGFX codec: full-range BT.709 whatever the VUI says,
++	 * and AVC444 recombines two 8-bit pictures; no server sends H.264 HDR. */
++	if (!hevc)
++		return H264_COLOUR_PATH_RDP;
++	if ((colour->transfer == H273_TRANSFER_PQ) || (colour->transfer == H273_TRANSFER_HLG))
++		return H264_COLOUR_PATH_HDR_TONEMAP;
++	/* A 10-bit wide-gamut SDR stream is deliberate; an 8-bit one tagged BT.2020 is not trusted
++	 * (Windows labels its 8-bit streams loosely: see hdr.md, decision table). */
++	if ((colour->bitDepth > 8) && ((colour->primaries == H273_PRIMARIES_BT2020) ||
++	                               (colour->primaries == H273_PRIMARIES_P3D65)))
++		return H264_COLOUR_PATH_SDR_GAMUT;
++	return H264_COLOUR_PATH_RDP;
++}
++
++static void colour_matrix(BYTE matrix, BYTE primaries, double* kr, double* kb)
++{
++	switch (matrix)
++	{
++		case H273_MATRIX_BT709:
++			*kr = 0.2126;
++			*kb = 0.0722;
++			return;
++		case H273_MATRIX_BT601_625:
++		case H273_MATRIX_BT601_525:
++			*kr = 0.299;
++			*kb = 0.114;
++			return;
++		case H273_MATRIX_BT2020_NCL:
++		case H273_MATRIX_BT2020_CL: /* constant luminance is not decoded: treated as NCL */
++			*kr = 0.2627;
++			*kb = 0.0593;
++			return;
++		default:
++			/* 0 "identity" (Windows labels its HEVC Y'CbCr so), 2 unspecified, others: the
++			 * matrix that belongs to the primaries */
++			if (primaries == H273_PRIMARIES_BT2020)
++			{
++				*kr = 0.2627;
++				*kb = 0.0593;
++			}
++			else
++			{
++				*kr = 0.2126;
++				*kb = 0.0722;
++			}
++			return;
++	}
++}
++
++void h264_colour_params(const H264_COLOUR* colour, H264_COLOUR_PARAMS* p)
++{
++	WINPR_ASSERT(colour);
++	WINPR_ASSERT(p);
++
++	memset(p, 0, sizeof(*p));
++	/* the decoder hands out 10-bit samples (code << 6); 8-bit streams are widened by it */
++	if (colour->fullRange)
++	{
++		p->yOff = 0.0f;
++		p->yScale = 1.0f / 1023.0f;
++		p->cOff = 512.0f;
++		p->cScale = 1.0f / 1023.0f;
++	}
++	else
++	{
++		p->yOff = 64.0f;
++		p->yScale = 1.0f / 876.0f;
++		p->cOff = 512.0f;
++		p->cScale = 1.0f / 896.0f;
++	}
++	double kr = 0;
++	double kb = 0;
++	colour_matrix(colour->matrix, colour->primaries, &kr, &kb);
++	const double kg = 1.0 - kr - kb;
++	p->crv = (float)(2.0 * (1.0 - kr));
++	p->cbu = (float)(2.0 * (1.0 - kb));
++	p->cgu = (float)(2.0 * kb * (1.0 - kb) / kg);
++	p->cgv = (float)(2.0 * kr * (1.0 - kr) / kg);
++
++	switch (colour->primaries)
++	{
++		case H273_PRIMARIES_BT2020:
++			memcpy(p->gamut, kBT2020toBT709, sizeof(p->gamut));
++			memcpy(p->to2020, kIdentity, sizeof(p->to2020));
++			break;
++		case H273_PRIMARIES_P3D65:
++			memcpy(p->gamut, kP3toBT709, sizeof(p->gamut));
++			memcpy(p->to2020, kP3toBT2020, sizeof(p->to2020));
++			break;
++		default: /* BT.709, unspecified and the rest: taken as BT.709 */
++			memcpy(p->gamut, kIdentity, sizeof(p->gamut));
++			memcpy(p->to2020, kBT709toBT2020, sizeof(p->to2020));
++			break;
++	}
++
++	switch (colour->transfer)
++	{
++		case H273_TRANSFER_PQ:
++			p->transfer = H264_COLOUR_TF_PQ;
++			p->tonemap = 1;
++			break;
++		case H273_TRANSFER_HLG:
++			p->transfer = H264_COLOUR_TF_HLG;
++			p->tonemap = 1;
++			break;
++		default:
++			p->transfer = H264_COLOUR_TF_SRGB;
++			p->tonemap = 0;
++			break;
++	}
++	const double peak = H264_COLOUR_PEAK_NITS / H264_COLOUR_REFERENCE_WHITE_NITS;
++	const double w = (peak - H264_COLOUR_KNEE) / (1.0 - H264_COLOUR_KNEE);
++	p->knee = (float)H264_COLOUR_KNEE;
++	p->w2 = (float)(w * w);
++	p->peak = (float)peak;
++	p->hlgScale = (float)(H264_COLOUR_HLG_DISPLAY_NITS / H264_COLOUR_REFERENCE_WHITE_NITS);
++	p->pqScale = (float)(10000.0 / H264_COLOUR_REFERENCE_WHITE_NITS);
++	p->chromaShift = (colour->chroma == 3) ? 0 : 1;
++	p->dither = h264_colour_dither_wanted() ? 1 : 0;
++	p->passthrough = ((colour->transfer == H273_TRANSFER_PQ) &&
++	                  (colour->primaries == H273_PRIMARIES_BT2020))
++	                     ? 1
++	                     : 0;
++}
++
++/* ---- transfer functions (double precision, for the tables) ---- */
++
++static double srgb_eotf(double v)
++{
++	return (v <= 0.04045) ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4);
++}
++
++static double srgb_oetf(double l)
++{
++	return (l <= 0.0031308) ? 12.92 * l : 1.055 * pow(l, 1.0 / 2.4) - 0.055;
++}
++
++#define PQ_M1 0.1593017578125
++#define PQ_M2 78.84375
++#define PQ_C1 0.8359375
++#define PQ_C2 18.8515625
++#define PQ_C3 18.6875
++
++static double pq_eotf_nits(double e)
++{
++	const double p = pow(fmax(e, 0.0), 1.0 / PQ_M2);
++	return 10000.0 * pow(fmax(p - PQ_C1, 0.0) / (PQ_C2 - PQ_C3 * p), 1.0 / PQ_M1);
++}
++
++static double pq_oetf_nits(double nits)
++{
++	const double y = fmax(nits, 0.0) / 10000.0;
++	const double p = pow(y, PQ_M1);
++	return pow((PQ_C1 + PQ_C2 * p) / (1.0 + PQ_C3 * p), PQ_M2);
++}
++
++#define HLG_A 0.17883277
++#define HLG_B 0.28466892
++#define HLG_C 0.55991073
++
++static double hlg_inverse_oetf(double e)
++{
++	if (e <= 0.5)
++		return e * e / 3.0;
++	return (exp((e - HLG_C) / HLG_A) + HLG_B) / 12.0;
++}
++
++/* ---- tables ---- */
++
++#define EOTF_STEPS 4096 /* R'G'B' 0..1 in 4096 intervals, linear interpolation */
++#define OETF_SIZE 65536 /* linear 0..1 in 1/65535 steps -> sRGB code x 256 */
++
++static float gEotf[3][EOTF_STEPS + 1]; /* sRGB: relative; PQ: nits / reference; HLG: scene */
++static UINT16 gOetf[OETF_SIZE];
++static INIT_ONCE gTablesOnce = INIT_ONCE_STATIC_INIT;
++static BOOL gDither = TRUE;
++
++static BOOL CALLBACK colour_tables_init(WINPR_ATTR_UNUSED PINIT_ONCE once,
++                                        WINPR_ATTR_UNUSED PVOID param,
++                                        WINPR_ATTR_UNUSED PVOID* context)
++{
++	for (size_t x = 0; x <= EOTF_STEPS; x++)
++	{
++		const double e = (double)x / EOTF_STEPS;
++		gEotf[H264_COLOUR_TF_SRGB][x] = (float)srgb_eotf(e);
++		gEotf[H264_COLOUR_TF_PQ][x] = (float)(pq_eotf_nits(e) / H264_COLOUR_REFERENCE_WHITE_NITS);
++		gEotf[H264_COLOUR_TF_HLG][x] = (float)hlg_inverse_oetf(e);
++	}
++	for (size_t x = 0; x < OETF_SIZE; x++)
++		gOetf[x] = (UINT16)lround(srgb_oetf((double)x / (OETF_SIZE - 1)) * 255.0 * 256.0);
++	const char* env = getenv("FREERDP_H264_COLOUR_DITHER");
++	gDither = !(env && (strcmp(env, "0") == 0));
++	return TRUE;
++}
++
++static void colour_tables(void)
++{
++	(void)InitOnceExecuteOnce(&gTablesOnce, colour_tables_init, nullptr, nullptr);
++}
++
++BOOL h264_colour_dither_wanted(void)
++{
++	colour_tables();
++	return gDither;
++}
++
++static inline float eotf(const float* WINPR_RESTRICT t, float e)
++{
++	const float f = fminf(fmaxf(e, 0.0f), 1.0f) * (float)EOTF_STEPS;
++	const int i = (int)f;
++	if (i >= EOTF_STEPS)
++		return t[EOTF_STEPS];
++	const float a = f - (float)i;
++	return t[i] + a * (t[i + 1] - t[i]);
++}
++
++static inline float clamp01(float v)
++{
++	return fminf(fmaxf(v, 0.0f), 1.0f);
++}
++
++/* One pixel to linear BT.709 relative to SDR white, tone mapped: out[3] in 0..1. */
++static inline void colour_pixel(const H264_COLOUR_PARAMS* WINPR_RESTRICT p, float Y, float Cb,
++                                float Cr, float out[3])
++{
++	const float y = (Y - p->yOff) * p->yScale;
++	const float cb = (Cb - p->cOff) * p->cScale;
++	const float cr = (Cr - p->cOff) * p->cScale;
++	const float* t = gEotf[p->transfer];
++	float r = eotf(t, y + p->crv * cr);
++	float g = eotf(t, y - p->cgu * cb - p->cgv * cr);
++	float b = eotf(t, y + p->cbu * cb);
++	if (p->transfer == H264_COLOUR_TF_HLG)
++	{
++		/* BT.2100 OOTF: Fd = Lw * Ys^(gamma - 1) * E, Ys from the BT.2020 weights */
++		const float ys = 0.2627f * r + 0.6780f * g + 0.0593f * b;
++		const float s =
++		    (ys > 0.0f) ? p->hlgScale * powf(ys, (float)(H264_COLOUR_HLG_GAMMA - 1.0)) : 0.0f;
++		r *= s;
++		g *= s;
++		b *= s;
++	}
++	const float* m = p->gamut;
++	float R = fmaxf(m[0] * r + m[1] * g + m[2] * b, 0.0f);
++	float G = fmaxf(m[3] * r + m[4] * g + m[5] * b, 0.0f);
++	float B = fmaxf(m[6] * r + m[7] * g + m[8] * b, 0.0f);
++	if (p->tonemap)
++	{
++		const float mx = fmaxf(R, fmaxf(G, B));
++		if (mx > p->knee)
++		{
++			float v = 1.0f;
++			if (mx < p->peak)
++			{
++				const float u = (mx - p->knee) / (1.0f - p->knee);
++				v = p->knee + (1.0f - p->knee) * u * (1.0f + u / p->w2) / (1.0f + u);
++			}
++			const float s = v / mx;
++			R *= s;
++			G *= s;
++			B *= s;
++		}
++	}
++	out[0] = clamp01(R);
++	out[1] = clamp01(G);
++	out[2] = clamp01(B);
++}
++
++static inline UINT32 oetf8(float v, UINT32 threshold)
++{
++	const UINT32 i = (UINT32)(v * (float)(OETF_SIZE - 1) + 0.5f);
++	return MIN(255u, (gOetf[MIN(i, OETF_SIZE - 1u)] + threshold) >> 8);
++}
++
++typedef struct
++{
++	const H264_COLOUR_PARAMS* p;
++	const BYTE* luma;
++	const BYTE* chroma;
++	size_t lumaStride;
++	size_t chromaStride;
++	RECTANGLE_16 rect;
++	UINT32 band;
++	/* RGB output */
++	BYTE* dst;
++	size_t dstStep;
++	BOOL bgra;
++	/* PQ output: word pairs, the second from the SDR surface */
++	UINT32* pq;
++	size_t pqStride;
++	INT32 dx;
++	INT32 dy;
++	const BYTE* sdr;
++	size_t sdrStep;
++} COLOUR_JOB;
++
++static void colour_rgb_band(void* context, size_t index)
++{
++	const COLOUR_JOB* j = context;
++	const H264_COLOUR_PARAMS* p = j->p;
++	const UINT32 top = j->rect.top + (UINT32)index * j->band;
++	const UINT32 bottom = MIN(j->rect.bottom, top + j->band);
++	const UINT32 shift = p->chromaShift;
++	for (UINT32 y = top; y < bottom; y++)
++	{
++		const UINT16* Y = (const UINT16*)(j->luma + y * j->lumaStride);
++		const UINT16* C = (const UINT16*)(j->chroma + (y >> shift) * j->chromaStride);
++		BYTE* d = j->dst + y * j->dstStep;
++		const BYTE* dither = kBayer4[y & 3];
++		for (UINT32 x = j->rect.left; x < j->rect.right; x++)
++		{
++			const UINT32 cx = x >> shift;
++			float rgb[3];
++			colour_pixel(p, (float)(Y[x] >> 6), (float)(C[2 * cx] >> 6),
++			             (float)(C[2 * cx + 1] >> 6), rgb);
++			const UINT32 t = p->dither ? dither[x & 3] : 128;
++			BYTE* o = &d[4ull * x];
++			o[0] = (BYTE)oetf8(rgb[2], t);
++			o[1] = (BYTE)oetf8(rgb[1], t);
++			o[2] = (BYTE)oetf8(rgb[0], t);
++			o[3] = 0xFF;
++		}
++	}
++}
++
++static inline UINT32 pq10(double nits)
++{
++	return (UINT32)lround(fmin(fmax(pq_oetf_nits(nits), 0.0), 1.0) * 1023.0);
++}
++
++static void colour_pq_band(void* context, size_t index)
++{
++	const COLOUR_JOB* j = context;
++	const H264_COLOUR_PARAMS* p = j->p;
++	const UINT32 top = j->rect.top + (UINT32)index * j->band;
++	const UINT32 bottom = MIN(j->rect.bottom, top + j->band);
++	const UINT32 shift = p->chromaShift;
++	for (UINT32 y = top; y < bottom; y++)
++	{
++		const UINT16* Ys = (const UINT16*)(j->luma + y * j->lumaStride);
++		const UINT16* C = (const UINT16*)(j->chroma + (y >> shift) * j->chromaStride);
++		UINT32* d = j->pq + (size_t)(y + (UINT32)j->dy) * j->pqStride;
++		const BYTE* s = j->sdr ? j->sdr + y * j->sdrStep : NULL;
++		for (UINT32 x = j->rect.left; x < j->rect.right; x++)
++		{
++			const UINT32 cx = x >> shift;
++			const float yv = ((float)(Ys[x] >> 6) - p->yOff) * p->yScale;
++			const float cb = ((float)(C[2 * cx] >> 6) - p->cOff) * p->cScale;
++			const float cr = ((float)(C[2 * cx + 1] >> 6) - p->cOff) * p->cScale;
++			const float rp = clamp01(yv + p->crv * cr);
++			const float gp = clamp01(yv - p->cgu * cb - p->cgv * cr);
++			const float bp = clamp01(yv + p->cbu * cb);
++			UINT32 R = 0;
++			UINT32 G = 0;
++			UINT32 B = 0;
++			if (p->passthrough)
++			{
++				R = (UINT32)lrintf(rp * 1023.0f);
++				G = (UINT32)lrintf(gp * 1023.0f);
++				B = (UINT32)lrintf(bp * 1023.0f);
++			}
++			else
++			{
++				/* display light relative to reference white, source primaries */
++				const float* t = gEotf[p->transfer];
++				float r = eotf(t, rp);
++				float g = eotf(t, gp);
++				float b = eotf(t, bp);
++				if (p->transfer == H264_COLOUR_TF_HLG)
++				{
++					const float ys = 0.2627f * r + 0.6780f * g + 0.0593f * b;
++					const float s = (ys > 0.0f) ? p->hlgScale * powf(ys, (float)(H264_COLOUR_HLG_GAMMA -
++					                                                             1.0))
++					                            : 0.0f;
++					r *= s;
++					g *= s;
++					b *= s;
++				}
++				const float* m = p->to2020;
++				const double k = H264_COLOUR_REFERENCE_WHITE_NITS;
++				R = pq10(k * (m[0] * r + m[1] * g + m[2] * b));
++				G = pq10(k * (m[3] * r + m[4] * g + m[5] * b));
++				B = pq10(k * (m[6] * r + m[7] * g + m[8] * b));
++			}
++			UINT32* o = &d[2ull * (x + (UINT32)j->dx)];
++			o[0] = R | (G << 10) | (B << 20) | (3u << 30);
++			o[1] = s ? ((UINT32)s[4ull * x] | ((UINT32)s[4ull * x + 1] << 8) |
++			            ((UINT32)s[4ull * x + 2] << 16) | ((UINT32)s[4ull * x + 3] << 24))
++			         : 0;
++		}
++	}
++}
++
++#define COLOUR_BAND 32
++
++static void colour_run(COLOUR_JOB* job, void (*fn)(void*, size_t))
++{
++	const UINT32 h = job->rect.bottom - job->rect.top;
++	const size_t bands = (h + COLOUR_BAND - 1) / COLOUR_BAND;
++	job->band = COLOUR_BAND;
++#if defined(__APPLE__)
++	if (bands > 1)
++	{
++		dispatch_apply_f(bands, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), job, fn);
++		return;
++	}
++#endif
++	for (size_t x = 0; x < bands; x++)
++		fn(job, x);
++}
++
++static BOOL colour_source(H264_CONTEXT* h264, COLOUR_JOB* job)
++{
++	if (!h264->pYUVData[0] || !h264->pYUVData[1] || (h264->colour.path < H264_COLOUR_PATH_SDR_GAMUT))
++		return FALSE;
++	job->luma = h264->pYUVData[0];
++	job->chroma = h264->pYUVData[1];
++	job->lumaStride = h264->iStride[0];
++	job->chromaStride = h264->iStride[1];
++	return TRUE;
++}
++
++/* The rectangle clipped to the decoded picture; FALSE if nothing is left. */
++static BOOL colour_clip(const H264_CONTEXT* h264, RECTANGLE_16* r)
++{
++	const UINT32 w = h264->YUVWidth;
++	const UINT32 h = h264->YUVHeight;
++	r->right = (UINT16)MIN(r->right, w);
++	r->bottom = (UINT16)MIN(r->bottom, h);
++	return (r->left < r->right) && (r->top < r->bottom);
++}
++
++BOOL h264_colour_to_rgb(H264_CONTEXT* h264, const RECTANGLE_16* rects, UINT32 count,
++                        BYTE* pDstData, DWORD DstFormat, UINT32 nDstStep)
++{
++	WINPR_ASSERT(h264);
++	if (!pDstData || ((DstFormat != PIXEL_FORMAT_BGRX32) && (DstFormat != PIXEL_FORMAT_BGRA32)))
++		return FALSE;
++	colour_tables();
++	H264_COLOUR_PARAMS params = { 0 };
++	h264_colour_params(&h264->colour, &params);
++	COLOUR_JOB job = { .p = &params, .dst = pDstData, .dstStep = nDstStep };
++	if (!colour_source(h264, &job))
++		return FALSE;
++	for (UINT32 x = 0; x < count; x++)
++	{
++		job.rect = rects[x];
++		if (colour_clip(h264, &job.rect))
++			colour_run(&job, colour_rgb_band);
++	}
++	return TRUE;
++}
++
++BOOL h264_colour_to_pq(H264_CONTEXT* h264, const RECTANGLE_16* rects, UINT32 count, UINT32* pDst,
++                       UINT32 nDstStride, INT32 dx, INT32 dy, UINT32 nDstWidth, UINT32 nDstHeight,
++                       const BYTE* pSdr, UINT32 nSdrStep)
++{
++	WINPR_ASSERT(h264);
++	if (!pDst)
++		return FALSE;
++	colour_tables();
++	H264_COLOUR_PARAMS params = { 0 };
++	h264_colour_params(&h264->colour, &params);
++	COLOUR_JOB job = { .p = &params,
++		               .pq = pDst,
++		               .pqStride = nDstStride,
++		               .dx = dx,
++		               .dy = dy,
++		               .sdr = pSdr,
++		               .sdrStep = nSdrStep };
++	if (!colour_source(h264, &job))
++		return FALSE;
++	for (UINT32 x = 0; x < count; x++)
++	{
++		RECTANGLE_16 r = rects[x];
++		if (!colour_clip(h264, &r))
++			continue;
++		/* and to the destination after the offset */
++		const INT64 l = MAX(0, (INT64)r.left + dx);
++		const INT64 t = MAX(0, (INT64)r.top + dy);
++		const INT64 rr = MIN((INT64)nDstWidth, (INT64)r.right + dx);
++		const INT64 b = MIN((INT64)nDstHeight, (INT64)r.bottom + dy);
++		if ((l >= rr) || (t >= b))
++			continue;
++		job.rect.left = (UINT16)(l - dx);
++		job.rect.top = (UINT16)(t - dy);
++		job.rect.right = (UINT16)(rr - dx);
++		job.rect.bottom = (UINT16)(b - dy);
++		colour_run(&job, colour_pq_band);
++	}
++	return TRUE;
++}
+diff --git a/libfreerdp/codec/h264_colour.h b/libfreerdp/codec/h264_colour.h
+new file mode 100644
+index 0000000..cb69187
+--- /dev/null
++++ b/libfreerdp/codec/h264_colour.h
+@@ -0,0 +1,121 @@
++/**
++ * FreeRDP: A Remote Desktop Protocol Implementation
++ * H.264/HEVC colour description and HDR / wide-gamut conversion to sRGB (VideoToolbox backend)
++ *
++ * Naru patch 0011. MS-RDPEGFX defines one colourimetry, full-range BT.709 8-bit, and every
++ * stream a Windows server sends today is that (and mislabelled in places: HEVC 4:4:4 says
++ * "video range, matrix RGB" for full-range BT.709 Y'CbCr). Such streams keep FreeRDP's own
++ * conversion, bit for bit. A HEVC stream that says it is PQ or HLG, or 10-bit BT.2020 / P3, is
++ * decoded at 10 bits and converted here to the 8-bit sRGB surface: honouring its VUI, gamut
++ * mapped and (PQ / HLG) tone mapped, instead of being shown dark and washed out.
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#ifndef FREERDP_LIB_CODEC_H264_COLOUR_H
++#define FREERDP_LIB_CODEC_H264_COLOUR_H
++
++#include <freerdp/api.h>
++#include <freerdp/config.h>
++
++#include "h264.h"
++
++#ifdef __cplusplus
++extern "C"
++{
++#endif
++
++/* ITU-T H.273 code points used here */
++#define H273_PRIMARIES_BT709 1
++#define H273_PRIMARIES_BT2020 9
++#define H273_PRIMARIES_P3D65 12
++#define H273_TRANSFER_PQ 16
++#define H273_TRANSFER_HLG 18
++#define H273_MATRIX_IDENTITY 0
++#define H273_MATRIX_BT709 1
++#define H273_MATRIX_BT601_625 5
++#define H273_MATRIX_BT601_525 6
++#define H273_MATRIX_BT2020_NCL 9
++#define H273_MATRIX_BT2020_CL 10
++
++/* The SDR conversion of HDR content. Luminance is relative to the reference white: content at
++ * up to KNEE x reference white (183 nits) is reproduced exactly (sRGB, BT.709 primaries); above
++ * it the largest of R, G, B rolls off smoothly (extended Reinhard, slope 1 at the knee, hue
++ * kept) and reaches SDR white at PEAK. 203 nits = ITU-R BT.2408 HDR reference ("graphics")
++ * white, which also is HLG's 75 % signal level; it lands at 0.95 linear (sRGB code 249). */
++#define H264_COLOUR_REFERENCE_WHITE_NITS 203.0
++#define H264_COLOUR_KNEE 0.9
++#define H264_COLOUR_PEAK_NITS 1000.0
++/* HLG: the nominal display peak for the BT.2100 OOTF (system gamma 1.2 at 1000 nits). */
++#define H264_COLOUR_HLG_DISPLAY_NITS 1000.0
++#define H264_COLOUR_HLG_GAMMA 1.2
++
++	enum
++	{
++		H264_COLOUR_TF_SRGB = 0, /* SDR transfer codes: treated as the desktop's sRGB curve */
++		H264_COLOUR_TF_PQ = 1,
++		H264_COLOUR_TF_HLG = 2
++	};
++
++	/** The conversion of one stream; mirrored by struct C in the Metal kernel (h264_metal.m):
++	 *  32-bit scalars only. Samples are 16 bit with the code in the top bits. */
++	typedef struct
++	{
++		float yOff, yScale; /* Y' = (sample / 64 - yOff) * yScale */
++		float cOff, cScale; /* Cb, Cr likewise */
++		float crv, cgu, cgv, cbu; /* R' = Y' + crv Cr, G' = Y' - cgu Cb - cgv Cr, B' = Y' + cbu Cb */
++		float gamut[9];   /* source linear RGB -> BT.709 linear RGB, row major */
++		float to2020[9];  /* source linear RGB -> BT.2020 linear RGB (HDR output) */
++		float knee, w2;   /* tone curve (relative luminance, 1 = reference white) */
++		float peak;       /* PEAK / reference white */
++		float hlgScale;   /* HLG: display nits per unit scene light / reference white */
++		uint32_t transfer; /* H264_COLOUR_TF_* */
++		uint32_t tonemap;  /* 1 for PQ / HLG */
++		uint32_t chromaShift; /* 1 for 4:2:0, 0 for 4:4:4 */
++		uint32_t dither;      /* 1: 4x4 ordered dither to 8 bits */
++		uint32_t passthrough; /* HDR output: PQ BT.2020 source, R'G'B' are already the output */
++		float pqScale;        /* 10000 / reference white: PQ EOTF in relative units */
++		uint32_t pad[2];
++	} H264_COLOUR_PARAMS;
++
++	/** Which H264_COLOUR_PATH a described stream takes (the decision table in hdr.md). */
++	WINPR_ATTR_NODISCARD
++	FREERDP_LOCAL BYTE h264_colour_choose_path(const H264_COLOUR* colour, BOOL hevc);
++
++	/** The conversion parameters of a stream in an HDR path. */
++	FREERDP_LOCAL void h264_colour_params(const H264_COLOUR* colour, H264_COLOUR_PARAMS* params);
++
++	/** CPU: the 10-bit picture in h264->pYUVData to BGRX/BGRA, the given rectangles. */
++	WINPR_ATTR_NODISCARD
++	FREERDP_LOCAL BOOL h264_colour_to_rgb(H264_CONTEXT* h264, const RECTANGLE_16* rects,
++	                                      UINT32 count, BYTE* pDstData, DWORD DstFormat,
++	                                      UINT32 nDstStep);
++
++	/** CPU: the same picture as [PQ BT.2020 RGB10A2, SDR BGRX] word pairs
++	 *  (h264_context_convert_hdr). */
++	WINPR_ATTR_NODISCARD
++	FREERDP_LOCAL BOOL h264_colour_to_pq(H264_CONTEXT* h264, const RECTANGLE_16* rects,
++	                                     UINT32 count, UINT32* pDst, UINT32 nDstStride, INT32 dx,
++	                                     INT32 dy, UINT32 nDstWidth, UINT32 nDstHeight,
++	                                     const BYTE* pSdr, UINT32 nSdrStep);
++
++	/** The 4x4 ordered dither threshold (0..255) at a pixel; FREERDP_H264_COLOUR_DITHER=0
++	 *  turns the dither off (tests). */
++	WINPR_ATTR_NODISCARD
++	FREERDP_LOCAL BOOL h264_colour_dither_wanted(void);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* FREERDP_LIB_CODEC_H264_COLOUR_H */
+diff --git a/libfreerdp/codec/h264_metal.h b/libfreerdp/codec/h264_metal.h
+index 9a17be7..13acab1 100644
+--- a/libfreerdp/codec/h264_metal.h
++++ b/libfreerdp/codec/h264_metal.h
+@@ -61,6 +61,13 @@ extern "C"
+ 	                                            UINT32 count, BYTE* pDstData, DWORD DstFormat,
+ 	                                            UINT32 nDstStep, UINT32 nDstHeight);
+ 
++	/** Naru 0011: queue the HDR / wide-gamut conversion of the 10-bit picture in h264->pYUVData
++	 *  (H264_COLOUR paths >= SDR_GAMUT) to BGRX, as h264_colour_to_rgb does on the CPU. */
++	WINPR_ATTR_NODISCARD
++	FREERDP_LOCAL BOOL h264_metal_colour_to_rgb(H264_CONTEXT* h264, const RECTANGLE_16* rects,
++	                                            UINT32 count, BYTE* pDstData, DWORD DstFormat,
++	                                            UINT32 nDstStep, UINT32 nDstHeight);
++
+ 	/** Runs the queued work and waits for it. FALSE if the GPU reported an error: the queued
+ 	 *  work may be partly done and must be redone on the CPU. TRUE when nothing was queued. */
+ 	WINPR_ATTR_NODISCARD
+diff --git a/libfreerdp/codec/h264_metal.m b/libfreerdp/codec/h264_metal.m
+index d9352f4..477bb2e 100644
+--- a/libfreerdp/codec/h264_metal.m
++++ b/libfreerdp/codec/h264_metal.m
+@@ -34,6 +34,7 @@
+ #include <freerdp/codec/region.h>
+ 
+ #include "h264_metal.h"
++#include "h264_colour.h"
+ 
+ #if !__has_feature(objc_arc)
+ #error "h264_metal.m must be compiled with -fobjc-arc"
+@@ -189,6 +190,74 @@
+     "  wr(DV, p.dl2, p.d2 + di + 2, uchar(rd(V, p.l2, vi + p.tw / 4)));\n"
+     "}\n";
+ 
++/* Naru 0011: HDR / wide-gamut 10-bit Y'CbCr -> sRGB BGRX, the arithmetic of h264_colour.c in
++ * float (direct transfer functions instead of the CPU's tables). Its own library, compiled
++ * without fast math; the integer kernels above are unaffected. Struct C mirrors
++ * H264_COLOUR_PARAMS. */
++static NSString* const kColourSource = @
++    "#include <metal_stdlib>\n"
++    "using namespace metal;\n"
++    "struct P { uint left, top, w, h, s0, s1, s2, o0, o1, o2, l0, l1, l2, ds, d0, d1, d2,\n"
++    "           dl0, dl1, dl2, tw, alpha; };\n"
++    "struct J { uint left, top, w, h, gx0, gy0, gw, gh; };\n"
++    "struct C { float yOff, yScale, cOff, cScale, crv, cgu, cgv, cbu; float gamut[9]; float to2020[9];\n"
++    "           float knee, w2, peak, hlgScale; uint transfer, tonemap, chromaShift, dither, passthrough;\n"
++    "           float pqScale; uint pad0, pad1; };\n"
++    "constant uchar bayer[16] = { 8, 136, 40, 168, 200, 72, 232, 104, 56, 184, 24, 152, 248, 120, 216, 88 };\n"
++    "static inline float rd16(device const ushort* b, uint len, uint byteOffset) {\n"
++    "  return byteOffset + 2 <= len ? float(b[byteOffset / 2] >> 6) : 0.0f; }\n"
++    "static inline float eotf(constant C& c, float e) {\n"
++    "  e = clamp(e, 0.0f, 1.0f);\n"
++    "  if (c.transfer == 1) {\n"
++    "    const float p = pow(e, 1.0f / 78.84375f);\n"
++    "    return c.pqScale * pow(max(p - 0.8359375f, 0.0f) / (18.8515625f - 18.6875f * p), 1.0f / 0.1593017578125f);\n"
++    "  }\n"
++    "  if (c.transfer == 2) return e <= 0.5f ? e * e / 3.0f : (exp((e - 0.55991073f) / 0.17883277f) + 0.28466892f) / 12.0f;\n"
++    "  return e <= 0.04045f ? e / 12.92f : pow((e + 0.055f) / 1.055f, 2.4f);\n"
++    "}\n"
++    "static inline uint enc8(float l, uint t) {\n"
++    "  l = clamp(l, 0.0f, 1.0f);\n"
++    "  const float v = l <= 0.0031308f ? 12.92f * l : 1.055f * pow(l, 1.0f / 2.4f) - 0.055f;\n"
++    "  return min(255u, (uint(rint(v * 65280.0f)) + t) >> 8);\n"
++    "}\n"
++    "kernel void kHdr(device const ushort* Y [[buffer(0)]], device const ushort* UV [[buffer(1)]],\n"
++    "                 device uchar* D [[buffer(3)]], constant P& p0 [[buffer(6)]],\n"
++    "                 device const J* jobs [[buffer(7)]], constant C& c [[buffer(8)]],\n"
++    "                 uint3 t [[thread_position_in_grid]]) {\n"
++    "  const J j = jobs[t.z];\n"
++    "  if (t.x >= j.gw || t.y >= j.gh) return;\n"
++    "  const uint2 g = uint2(j.gx0 + t.x, j.gy0 + t.y);\n"
++    "  if (g.x >= j.w || g.y >= j.h) return;\n"
++    "  const uint x = j.left + g.x, y = j.top + g.y;\n"
++    "  const uint cx = x >> c.chromaShift, cy = y >> c.chromaShift;\n"
++    "  const float yv = (rd16(Y, p0.l0, p0.o0 + y * p0.s0 + 2 * x) - c.yOff) * c.yScale;\n"
++    "  const uint ci = p0.o1 + cy * p0.s1 + 4 * cx;\n"
++    "  const float cb = (rd16(UV, p0.l1, ci) - c.cOff) * c.cScale;\n"
++    "  const float cr = (rd16(UV, p0.l1, ci + 2) - c.cOff) * c.cScale;\n"
++    "  float r = eotf(c, yv + c.crv * cr), gg = eotf(c, yv - c.cgu * cb - c.cgv * cr), b = eotf(c, yv + c.cbu * cb);\n"
++    "  if (c.transfer == 2) {\n"
++    "    const float ys = 0.2627f * r + 0.6780f * gg + 0.0593f * b;\n"
++    "    const float s = ys > 0.0f ? c.hlgScale * pow(ys, 0.2f) : 0.0f;\n"
++    "    r *= s; gg *= s; b *= s;\n"
++    "  }\n"
++    "  float R = max(c.gamut[0] * r + c.gamut[1] * gg + c.gamut[2] * b, 0.0f);\n"
++    "  float G = max(c.gamut[3] * r + c.gamut[4] * gg + c.gamut[5] * b, 0.0f);\n"
++    "  float B = max(c.gamut[6] * r + c.gamut[7] * gg + c.gamut[8] * b, 0.0f);\n"
++    "  if (c.tonemap != 0) {\n"
++    "    const float mx = max(R, max(G, B));\n"
++    "    if (mx > c.knee) {\n"
++    "      float v = 1.0f;\n"
++    "      if (mx < c.peak) { const float u = (mx - c.knee) / (1.0f - c.knee);\n"
++    "        v = c.knee + (1.0f - c.knee) * u * (1.0f + u / c.w2) / (1.0f + u); }\n"
++    "      const float s = v / mx; R *= s; G *= s; B *= s;\n"
++    "    }\n"
++    "  }\n"
++    "  const uint th = c.dither != 0 ? uint(bayer[(y & 3) * 4 + (x & 3)]) : 128u;\n"
++    "  const uint i = p0.d0 + y * p0.ds + x * 4;\n"
++    "  if (i + 4 <= p0.dl0)\n"
++    "    *((device uint*)(D + i)) = enc8(B, th) | (enc8(G, th) << 8) | (enc8(R, th) << 16) | (p0.alpha << 24);\n"
++    "}\n";
++
+ enum
+ {
+ 	K420,
+@@ -199,11 +268,12 @@
+ 	KV1B,
+ 	KV2A,
+ 	KV2B,
++	KHDR, /* Naru 0011, from kColourSource */
+ 	KCOUNT
+ };
+ 
+-static const char* const kKernelNames[KCOUNT] = { "k420", "k444", "kLumaY", "kLumaUV",
+-	                                              "kV1A", "kV1B", "kV2A",   "kV2B" };
++static const char* const kKernelNames[KCOUNT] = { "k420", "k444", "kLumaY", "kLumaUV", "kV1A",
++	                                              "kV1B", "kV2A", "kV2B",   "kHdr" };
+ 
+ /* Process-wide: device, queue and pipelines (thread-safe Metal objects, never freed). */
+ static id<MTLDevice> gDevice;
+@@ -244,7 +314,7 @@ static void h264_metal_global_init(void)
+ 			             error.localizedDescription.UTF8String);
+ 			  return;
+ 		  }
+-		  for (size_t x = 0; x < KCOUNT; x++)
++		  for (size_t x = 0; x < KHDR; x++)
+ 		  {
+ 			  id<MTLFunction> fn =
+ 			      [library newFunctionWithName:[NSString stringWithUTF8String:kKernelNames[x]]];
+@@ -255,6 +325,21 @@ static void h264_metal_global_init(void)
+ 				  return;
+ 			  }
+ 		  }
++		  /* Naru 0011: the HDR conversion; without it HDR streams are converted on the CPU */
++		  MTLCompileOptions* colourOptions = [MTLCompileOptions new];
++		  if (@available(macOS 15.0, *))
++			  colourOptions.mathMode = MTLMathModeSafe;
++		  else
++			  colourOptions.fastMathEnabled = NO;
++		  id<MTLLibrary> colourLibrary = [device newLibraryWithSource:kColourSource
++		                                                      options:colourOptions
++		                                                        error:&error];
++		  id<MTLFunction> colourFn = [colourLibrary newFunctionWithName:@"kHdr"];
++		  gPipelines[KHDR] =
++		      colourFn ? [device newComputePipelineStateWithFunction:colourFn error:&error] : nil;
++		  if (!gPipelines[KHDR])
++			  WLog_Print(log, WLOG_WARN, "Metal HDR kernel failed: %s",
++			             error.localizedDescription.UTF8String);
+ 		  gQueue = [device newCommandQueue];
+ 		  if (!gQueue)
+ 			  return;
+@@ -861,6 +946,53 @@ BOOL h264_metal_yuv444_to_rgb(H264_CONTEXT* h264, const RECTANGLE_16* rects, UIN
+ 	}
+ }
+ 
++BOOL h264_metal_colour_to_rgb(H264_CONTEXT* h264, const RECTANGLE_16* rects, UINT32 count,
++                              BYTE* pDstData, DWORD DstFormat, UINT32 nDstStep, UINT32 nDstHeight)
++{
++	FreeRDPH264Metal* m = metal_of(h264);
++	H264_METAL_PARAMS p = { 0 };
++	if (!m || !gPipelines[KHDR] || !pDstData || (nDstStep % 4) ||
++	    !metal_format_ok(DstFormat, &p.alpha) || !h264->pYUVData[0] || !h264->pYUVData[1] ||
++	    (h264->colour.path < H264_COLOUR_PATH_SDR_GAMUT))
++		return FALSE;
++	H264_COLOUR_PARAMS colour = { 0 };
++	h264_colour_params(&h264->colour, &colour);
++	@autoreleasepool
++	{
++		const BOOL fresh = (m->encoder == nil);
++		if (!metal_begin(m))
++			return FALSE;
++		metal_map_surface(m, (CVPixelBufferRef)h264->image);
++		const UINT32 rows = h264->YUVHeight;
++		const UINT32 crows = colour.chromaShift ? (rows + 1) / 2 : rows;
++		const BYTE* planes[2] = { h264->pYUVData[0], h264->pYUVData[1] };
++		const size_t lengths[2] = { plane_length(h264->iStride[0], rows),
++			                        plane_length(h264->iStride[1], crows) };
++		uint32_t* off[2] = { &p.o0, &p.o1 };
++		uint32_t* len[2] = { &p.l0, &p.l1 };
++		BOOL ok = TRUE;
++		for (size_t x = 0; (x < 2) && ok; x++)
++		{
++			id<MTLBuffer> b = metal_wrap(m, planes[x], lengths[x], off[x], len[x]);
++			if (b)
++				[m->encoder setBuffer:b offset:0 atIndex:x];
++			ok = (b != nil) && ((*off[x] % 2) == 0);
++		}
++		p.s0 = h264->iStride[0];
++		p.s1 = h264->iStride[1];
++		const BYTE* dst[3] = { pDstData, NULL, NULL };
++		if (!ok || !metal_bind_dest(m, dst, 1, plane_length(nDstStep, nDstHeight), nDstStep, &p) ||
++		    (p.d0 % 4))
++		{
++			if (fresh)
++				metal_reset(m);
++			return FALSE;
++		}
++		[m->encoder setBytes:&colour length:sizeof(colour) atIndex:8];
++		return metal_rgb_rects(m, h264, KHDR, rects, count, &p);
++	}
++}
++
+ BOOL h264_metal_combine(H264_CONTEXT* h264, avc444_frame_type type, const RECTANGLE_16* rects,
+                         UINT32 count)
+ {
+diff --git a/libfreerdp/codec/h264_videotoolbox.m b/libfreerdp/codec/h264_videotoolbox.m
+index c50f971..9c2461f 100644
+--- a/libfreerdp/codec/h264_videotoolbox.m
++++ b/libfreerdp/codec/h264_videotoolbox.m
+@@ -29,6 +29,7 @@
+ #include <freerdp/log.h>
+ 
+ #include "h264.h"
++#include "h264_colour.h"
+ 
+ /* HEVC NAL unit types, 0 to 31 are slices (VCL) */
+ #define HEVC_NAL_RASL_R 9    /* 0 to 9 belong to pictures that are no random access points */
+@@ -538,6 +539,87 @@ static OSStatus videotoolbox_hevc_format(H264_CONTEXT *h264, const H264_VT_PARAM
+ 	return kCMFormatDescriptionError_ValueNotAvailable;
+ }
+ 
++/* Naru 0011: an ITU-T H.273 code point from a format description extension (a CoreVideo
++ * string); 2 (unspecified) when the extension is absent or has no code point. */
++static BYTE videotoolbox_code_point(CMFormatDescriptionRef format, CFStringRef key,
++                                    int (*codePoint)(CFStringRef))
++{
++	CFTypeRef value = CMFormatDescriptionGetExtension(format, key);
++	if (!value || (CFGetTypeID(value) != CFStringGetTypeID()))
++		return 2;
++	const int code = codePoint((CFStringRef)value);
++	return ((code > 0) && (code < 256)) ? (BYTE)code : 2;
++}
++
++/* Naru 0011: what the stream says about its colour (CoreMedia reads the SPS VUI into the format
++ * description) and the conversion path that follows from it (h264_colour_choose_path). */
++static void videotoolbox_describe(H264_CONTEXT *h264, CMFormatDescriptionRef format, UINT32 chroma)
++{
++	H264_CONTEXT_VIDEOTOOLBOX *sys = h264->pSystemData;
++	WINPR_ASSERT(sys);
++
++	H264_COLOUR c = { .valid = 1, .bitDepth = 8, .chroma = (BYTE)chroma };
++	c.fullRange =
++	    (CMFormatDescriptionGetExtension(format, kCMFormatDescriptionExtension_FullRangeVideo) ==
++	     kCFBooleanTrue)
++	        ? 1
++	        : 0;
++	CFTypeRef bits =
++	    CMFormatDescriptionGetExtension(format, kCMFormatDescriptionExtension_BitsPerComponent);
++	int depth = 0;
++	if (bits && (CFGetTypeID(bits) == CFNumberGetTypeID()) &&
++	    CFNumberGetValue((CFNumberRef)bits, kCFNumberIntType, &depth) && (depth >= 8) &&
++	    (depth <= 16))
++		c.bitDepth = (BYTE)depth;
++	c.primaries = c.transfer = c.matrix = 2;
++	if (__builtin_available(macOS 10.13, iOS 11.0, tvOS 11.0, *))
++	{
++		c.primaries = videotoolbox_code_point(format, kCMFormatDescriptionExtension_ColorPrimaries,
++		                                      CVColorPrimariesGetIntegerCodePointForString);
++		c.transfer = videotoolbox_code_point(format, kCMFormatDescriptionExtension_TransferFunction,
++		                                     CVTransferFunctionGetIntegerCodePointForString);
++		c.matrix = videotoolbox_code_point(format, kCMFormatDescriptionExtension_YCbCrMatrix,
++		                                   CVYCbCrMatrixGetIntegerCodePointForString);
++		/* CoreMedia has no string for matrix 0 (identity): a VUI that describes its primaries
++		 * but names no known matrix is what Windows sends for HEVC (hevc.md) */
++		if ((c.matrix == 2) && (c.primaries != 2) &&
++		    !CMFormatDescriptionGetExtension(format, kCMFormatDescriptionExtension_YCbCrMatrix))
++			c.matrix = H273_MATRIX_IDENTITY;
++	}
++	c.path = h264_colour_choose_path(&c, sys->hevc);
++	if (memcmp(&c, &h264->colour, sizeof(c)) != 0)
++		WLog_Print(h264->log, WLOG_DEBUG,
++		           "VideoToolbox %s colour: %" PRIu8 "-bit chroma %" PRIu8 " %s range, primaries %" PRIu8
++		           ", transfer %" PRIu8 ", matrix %" PRIu8 ", path %" PRIu8,
++		           sys->hevc ? "HEVC" : "H.264", c.bitDepth, c.chroma,
++		           c.fullRange ? "full" : "video", c.primaries, c.transfer, c.matrix, c.path);
++	h264->colour = c;
++}
++
++/* Naru 0011: the 10-bit Y'CbCr output of the HDR paths. */
++static OSType videotoolbox_deep_format(BOOL yuv444, BOOL fullRange)
++{
++	if (yuv444)
++		return fullRange ? kCVPixelFormatType_444YpCbCr10BiPlanarFullRange
++		                 : kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange;
++	return fullRange ? kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
++	                 : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
++}
++
++static BOOL videotoolbox_is_deep(OSType format)
++{
++	switch (format)
++	{
++		case kCVPixelFormatType_444YpCbCr10BiPlanarFullRange:
++		case kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange:
++		case kCVPixelFormatType_420YpCbCr10BiPlanarFullRange:
++		case kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange:
++			return TRUE;
++		default:
++			return FALSE;
++	}
++}
++
+ WINPR_ATTR_NODISCARD
+ static BOOL videotoolbox_ensure_session(H264_CONTEXT *h264, UINT32 ppsId)
+ {
+@@ -581,6 +663,13 @@ static BOOL videotoolbox_ensure_session(H264_CONTEXT *h264, UINT32 ppsId)
+ 	if (sys->hevc && (sps->chromaFormat == 3))
+ 		pixelFormat = fullRange ? kCVPixelFormatType_444YpCbCr8BiPlanarFullRange
+ 		                        : kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange;
++	/* Naru 0011: HDR / wide-gamut HEVC is decoded at 10 bits and converted by h264_colour.c;
++	 * everything else keeps the 8-bit planes and FreeRDP's conversion above. */
++	const UINT32 chroma = (sys->hevc && (sps->chromaFormat == 3)) ? 3 : 1;
++	videotoolbox_describe(h264, format, chroma);
++	const OSType rdpFormat = pixelFormat;
++	if (h264->colour.path >= H264_COLOUR_PATH_SDR_GAMUT)
++		pixelFormat = videotoolbox_deep_format(chroma == 3, fullRange);
+ 	if (sys->session && (sys->pixelFormat == pixelFormat) &&
+ 	    VTDecompressionSessionCanAcceptFormatDescription(sys->session, format))
+ 	{
+@@ -592,6 +681,7 @@ static BOOL videotoolbox_ensure_session(H264_CONTEXT *h264, UINT32 ppsId)
+ 	}
+ 
+ 	videotoolbox_destroy_session(h264);
++retry:;
+ 	CFNumberRef pixel = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &pixelFormat);
+ 	if (!pixel)
+ 	{
+@@ -623,6 +713,19 @@ static BOOL videotoolbox_ensure_session(H264_CONTEXT *h264, UINT32 ppsId)
+ 	status = VTDecompressionSessionCreate(kCFAllocatorDefault, format, nullptr, attributes,
+ 	                                      &callback, &sys->session);
+ 	CFRelease(attributes);
++	if ((status != noErr) && (pixelFormat != rdpFormat))
++	{
++		/* Naru 0011: no 10-bit output on this Mac: the 8-bit planes and FreeRDP's conversion */
++		char *str = osstatus2str(status);
++		WLog_Print(h264->log, WLOG_WARN,
++		           "VideoToolbox %s: no 10-bit output (%s), HDR shown without conversion", codec,
++		           str);
++		free(str);
++		sys->session = nullptr;
++		pixelFormat = rdpFormat;
++		h264->colour.path = H264_COLOUR_PATH_RDP;
++		goto retry;
++	}
+ 	if (status != noErr)
+ 	{
+ 		char *str = osstatus2str(status);
+@@ -708,6 +811,46 @@ static BOOL videotoolbox_split_chroma(H264_CONTEXT *h264, size_t width, size_t h
+ 	return TRUE;
+ }
+ 
++/* Naru 0011: a 10-bit picture (HDR paths): the luma plane and the interleaved CbCr plane, 16-bit
++ * samples, handed over as they are (h264.h, H264_COLOUR). */
++WINPR_ATTR_NODISCARD
++static BOOL videotoolbox_map_deep_image(H264_CONTEXT *h264)
++{
++	H264_CONTEXT_VIDEOTOOLBOX *sys = h264->pSystemData;
++	CVPixelBufferRef image = sys->image;
++	const size_t width = CVPixelBufferGetWidth(image);
++	const size_t height = CVPixelBufferGetHeight(image);
++	const BOOL yuv444 = (h264->colour.chroma == 3);
++	if ((width == 0) || (height == 0) || (width > UINT16_MAX) || (height > UINT16_MAX) ||
++	    (CVPixelBufferGetPixelFormatType(image) != sys->pixelFormat) ||
++	    (CVPixelBufferGetPlaneCount(image) != 2))
++		return FALSE;
++	if (CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess)
++		return FALSE;
++	sys->imageLocked = TRUE;
++	for (size_t x = 0; x < 2; x++)
++	{
++		/* plane 0: one 16-bit sample per pixel; plane 1: a Cb, Cr pair per chroma sample */
++		const size_t planeWidth = (x == 0) ? width : (yuv444 ? width : (width + 1) / 2);
++		const size_t planeHeight = (x == 0) ? height : (yuv444 ? height : (height + 1) / 2);
++		const size_t stride = CVPixelBufferGetBytesPerRowOfPlane(image, x);
++		BYTE *data = CVPixelBufferGetBaseAddressOfPlane(image, x);
++		if (!data || (stride < planeWidth * ((x == 0) ? 2 : 4)) || (stride > UINT32_MAX) ||
++		    (CVPixelBufferGetWidthOfPlane(image, x) < planeWidth) ||
++		    (CVPixelBufferGetHeightOfPlane(image, x) < planeHeight))
++			return FALSE;
++		h264->pYUVData[x] = data;
++		h264->iStride[x] = (UINT32)stride;
++	}
++	h264->pYUVData[2] = nullptr;
++	h264->iStride[2] = 0;
++	h264->yuv444 = FALSE;
++	h264->YUVWidth = (UINT32)width;
++	h264->YUVHeight = (UINT32)height;
++	h264->image = image;
++	return TRUE;
++}
++
+ WINPR_ATTR_NODISCARD
+ static BOOL videotoolbox_map_image(H264_CONTEXT *h264)
+ {
+@@ -719,6 +862,9 @@ static BOOL videotoolbox_map_image(H264_CONTEXT *h264)
+ 	CVPixelBufferRef image = sys->image;
+ 	WINPR_ASSERT(image);
+ 
++	if (videotoolbox_is_deep(sys->pixelFormat))
++		return videotoolbox_map_deep_image(h264);
++
+ 	const BOOL yuv444 = (sys->pixelFormat == kCVPixelFormatType_444YpCbCr8BiPlanarFullRange) ||
+ 	                    (sys->pixelFormat == kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange);
+ 	/* 4:2:0 has three planes of its own, 4:4:4 the luma plane and one of CbCr pairs */
+@@ -1528,6 +1674,7 @@ static BOOL videotoolbox_decoder_init(H264_CONTEXT *h264, BOOL hevc)
+ 	sys->hevc = hevc;
+ 	h264->pSystemData = sys;
+ 	h264->hwAccel = FALSE;
++	memset(&h264->colour, 0, sizeof(h264->colour)); /* Naru 0011: described with the first picture */
+ 	/* The actual session is created lazily when the stream supplies (VPS/)SPS/PPS. */
+ 	return TRUE;
+ }
+diff --git a/libfreerdp/codec/hevc.c b/libfreerdp/codec/hevc.c
+index 147c673..27e8dfe 100644
+--- a/libfreerdp/codec/hevc.c
++++ b/libfreerdp/codec/hevc.c
+@@ -47,6 +47,12 @@ static H264_CONTEXT_OPTION hevc2h264option(FREERDP_HEVC_CONTEXT_OPTION option)
+ 			return H264_CONTEXT_OPTION_USAGETYPE;
+ 		case FREERDP_HEVC_CONTEXT_OPTION_HW_ACCEL:
+ 			return H264_CONTEXT_OPTION_HW_ACCEL;
++		case FREERDP_HEVC_CONTEXT_OPTION_COLOUR:
++			return H264_CONTEXT_OPTION_COLOUR;
++		case FREERDP_HEVC_CONTEXT_OPTION_COLOUR_PATH:
++			return H264_CONTEXT_OPTION_COLOUR_PATH;
++		case FREERDP_HEVC_CONTEXT_OPTION_HDR_OUTPUT:
++			return H264_CONTEXT_OPTION_HDR_OUTPUT;
+ 		default:
+ 			return 0;
+ 	}
+@@ -78,6 +84,16 @@ UINT32 freerdp_hevc_context_get_option(FREERDP_HEVC_CONTEXT* hevc,
+ 	return h264_context_get_option(hevc->context, hevc2h264option(option));
+ }
+ 
++BOOL freerdp_hevc_context_convert_hdr(FREERDP_HEVC_CONTEXT* hevc, UINT32* pDst, UINT32 nDstStride,
++                                      INT32 dx, INT32 dy, UINT32 nDstWidth, UINT32 nDstHeight,
++                                      const BYTE* pSdr, UINT32 nSdrStep)
++{
++	if (!hevc)
++		return FALSE;
++	return h264_context_convert_hdr(hevc->context, pDst, nDstStride, dx, dy, nDstWidth,
++	                                nDstHeight, pSdr, nSdrStep);
++}
++
+ INT32 freerdp_hevc_compress(FREERDP_HEVC_CONTEXT* hevc, const BYTE* pSrcData, DWORD SrcFormat,
+                             UINT32 nSrcStep, UINT32 nSrcWidth, UINT32 nSrcHeight,
+                             const RECTANGLE_16* regionRect, BYTE** ppDstData, UINT32* pDstSize,

@@ -1,0 +1,125 @@
+Test bench only: VideoToolbox HEVC Main (4:2:0) ENCODER, so the shadow server can send RDPGFX HEVC.
+
+Naru-Scope: test-server
+Applies on top of patches/0001-videotoolbox-hevc-decode.patch. Not part of the client engine.
+See build/handoff/hevc.md ("End-to-end") for how the HEVC test server is built and run.
+
+diff --git a/libfreerdp/codec/h264_videotoolbox.m b/libfreerdp/codec/h264_videotoolbox.m
+index 9c08f12..f4addf4 100644
+--- a/libfreerdp/codec/h264_videotoolbox.m
++++ b/libfreerdp/codec/h264_videotoolbox.m
+@@ -907,6 +907,7 @@ static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
+ 	OSStatus status;
+ 	BOOL failed;
+ 	wLog *log;
++	BOOL hevc; /* test bench: HEVC Main (4:2:0) instead of H.264 */
+ } H264_CONTEXT_VT_ENCODER;
+ 
+ /* full range: FreeRDP's RGB to YUV conversion uses the whole 0..255 range
+@@ -1006,8 +1007,10 @@ static void videotoolbox_encoder_output(void *refcon, WINPR_ATTR_UNUSED void *fr
+ 	if (format)
+ 	{
+ 		size_t count = 0;
+-		OSStatus rc = CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+-		    format, 0, nullptr, nullptr, &count, &nalHeaderLength);
++		OSStatus rc = enc->hevc ? CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(
++		                              format, 0, nullptr, nullptr, &count, &nalHeaderLength)
++		                        : CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
++		                              format, 0, nullptr, nullptr, &count, &nalHeaderLength);
+ 		if (rc != noErr)
+ 		{
+ 			videotoolbox_encoder_fail(enc, rc, "reading the parameter sets");
+@@ -1019,8 +1022,10 @@ static void videotoolbox_encoder_output(void *refcon, WINPR_ATTR_UNUSED void *fr
+ 			{
+ 				const uint8_t *set = nullptr;
+ 				size_t setSize = 0;
+-				rc = CMVideoFormatDescriptionGetH264ParameterSetAtIndex(format, x, &set, &setSize,
+-				                                                        nullptr, nullptr);
++				rc = enc->hevc ? CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(
++				                     format, x, &set, &setSize, nullptr, nullptr)
++				               : CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
++				                     format, x, &set, &setSize, nullptr, nullptr);
+ 				if (rc != noErr)
+ 				{
+ 					videotoolbox_encoder_fail(enc, rc, "reading a parameter set");
+@@ -1196,7 +1201,8 @@ static BOOL videotoolbox_encoder_create(H264_CONTEXT *h264, H264_CONTEXT_VT_ENCO
+ 	CFDictionarySetValue(source, kCVPixelBufferIOSurfacePropertiesKey, surface);
+ 
+ 	OSStatus status = VTCompressionSessionCreate(
+-	    kCFAllocatorDefault, (int32_t)width, (int32_t)height, kCMVideoCodecType_H264, nullptr,
++	    kCFAllocatorDefault, (int32_t)width, (int32_t)height,
++	    enc->hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264, nullptr,
+ 	    source, kCFAllocatorDefault, videotoolbox_encoder_output, enc, &enc->session);
+ 	if (status != noErr)
+ 	{
+@@ -1219,7 +1225,9 @@ static BOOL videotoolbox_encoder_create(H264_CONTEXT *h264, H264_CONTEXT_VT_ENCO
+ 		goto fail;
+ 	/* Baseline, as OpenH264 sends: every RDP client decodes it */
+ 	(void)videotoolbox_encoder_set(enc, kVTCompressionPropertyKey_ProfileLevel,
+-	                               kVTProfileLevel_H264_Baseline_AutoLevel, "ProfileLevel");
++	                               enc->hevc ? kVTProfileLevel_HEVC_Main_AutoLevel
++	                                         : kVTProfileLevel_H264_Baseline_AutoLevel,
++	                               "ProfileLevel");
+ 	(void)videotoolbox_encoder_set_int(enc, kVTCompressionPropertyKey_MaxKeyFrameInterval, 30,
+ 	                                   "MaxKeyFrameInterval");
+ 	(void)videotoolbox_encoder_set_int(enc, kVTCompressionPropertyKey_ExpectedFrameRate,
+@@ -1329,7 +1337,7 @@ static BOOL videotoolbox_encoder_update(H264_CONTEXT *h264, H264_CONTEXT_VT_ENCO
+ WINPR_ATTR_NODISCARD
+ static BOOL videotoolbox_encoder_copy(CVPixelBufferRef image, const BYTE **WINPR_RESTRICT pSrcYuv,
+                                       const UINT32 *WINPR_RESTRICT pStride, UINT32 width,
+-                                      UINT32 height)
++                                      UINT32 height, BOOL src444)
+ {
+ 	if (CVPixelBufferLockBaseAddress(image, 0) != kCVReturnSuccess)
+ 		return FALSE;
+@@ -1351,6 +1359,21 @@ static BOOL videotoolbox_encoder_copy(CVPixelBufferRef image, const BYTE **WINPR
+ 		const BYTE *u = &pSrcYuv[1][1ull * y * pStride[1]];
+ 		const BYTE *v = &pSrcYuv[2][1ull * y * pStride[2]];
+ 		BYTE *uv = &chroma[y * chromaStride];
++		if (src444)
++		{
++			/* full-size chroma: average 2x2 */
++			const BYTE *u0 = &pSrcYuv[1][2ull * y * pStride[1]];
++			const BYTE *u1 = u0 + pStride[1];
++			const BYTE *v0 = &pSrcYuv[2][2ull * y * pStride[2]];
++			const BYTE *v1 = v0 + pStride[2];
++			for (UINT32 x = 0; x < width / 2; x++)
++			{
++				uv[2 * x] = (BYTE)((u0[2 * x] + u0[2 * x + 1] + u1[2 * x] + u1[2 * x + 1] + 2) / 4);
++				uv[2 * x + 1] =
++				    (BYTE)((v0[2 * x] + v0[2 * x + 1] + v1[2 * x] + v1[2 * x + 1] + 2) / 4);
++			}
++			continue;
++		}
+ 		for (UINT32 x = 0; x < width / 2; x++)
+ 		{
+ 			uv[2 * x] = u[x];
+@@ -1405,7 +1428,7 @@ static int videotoolbox_compress(H264_CONTEXT *WINPR_RESTRICT h264,
+ 		           (int)cv);
+ 		return -1;
+ 	}
+-	if (!videotoolbox_encoder_copy(image, pSrcYuv, pStride, width, height))
++	if (!videotoolbox_encoder_copy(image, pSrcYuv, pStride, width, height, enc->hevc))
+ 	{
+ 		CVPixelBufferRelease(image);
+ 		return -1;
+@@ -1465,6 +1488,7 @@ static BOOL videotoolbox_encoder_init(H264_CONTEXT *h264)
+ 	if (!enc)
+ 		return FALSE;
+ 	enc->log = h264->log;
++	enc->hevc = h264->hevc || h264->hevc444;
+ 	h264->pSystemData = enc;
+ 
+ 	/* a session for the real size is made with the first frame; one small session now tells
+@@ -1589,9 +1613,9 @@ static BOOL videotoolbox_init(H264_CONTEXT *h264)
+ 	if (hevc)
+ 	{
+ #if defined(WITH_GFX_AZURE)
+-		/* HEVC is only decoded */
++		/* test bench: HEVC Main 4:2:0 encoder (4:4:4 contexts encode 4:2:0 too) */
+ 		if (h264->Compressor)
+-			return FALSE;
++			return videotoolbox_encoder_init(h264);
+ 		if (!InitOnceExecuteOnce(&videotoolbox_hevc_once, videotoolbox_hevc_probe_once, h264->log,
+ 		                         nullptr) ||
+ 		    !videotoolbox_hevc_support[h264->hevc444 ? 1 : 0])

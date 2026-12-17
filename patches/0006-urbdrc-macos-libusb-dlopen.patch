@@ -1,0 +1,584 @@
+Naru 0006: USB device redirection (urbdrc) for the macOS client engine.
+
+- channels/urbdrc/client/libusb/libusb_dl.c + CMake option URBDRC_LIBUSB_DLOPEN: libusb is
+  dlopen()ed at run time (bundle Frameworks/ or next to the executable, $FREERDP_LIBUSB_PATH
+  override) instead of being linked, so the LGPL library stays a separate replaceable file and
+  the client runs without it.
+- urbdrc_main.c: a backend that fails to load (no libusb) disables USB redirection only; it no
+  longer fails drdynvc and with it every dynamic channel (graphics, audio, ...).
+- libusb_udevman.c: an addr: device that cannot be added is a warning, not fatal (same reason);
+  idle poll timeout 500 us -> 100 ms (+ libusb_interrupt_event_handler on shutdown).
+- libusb_udevice.c (macOS only): a device bound to a macOS driver is captured with
+  libusb_detach_kernel_driver (works only as root / with com.apple.vm.device-access) or else
+  refused before it is announced; captures are counted and undone exactly (libusb re-enumerates
+  the device when its capture count reaches 0, also from 0 to -1); no auto-detach; a device a
+  macOS driver still owns is never reset/re-enumerated (would drop e.g. a mounted disk).
+- libusb_udevice.c: udev_free no longer crashes (NULL request_queue) when udev_init fails
+  after opening the device (upstream bug; on macOS hit by every refused device).
+- libusb_udevice.c: udev_get_device_handle leaked one libusb_device reference per opened
+  device; on macOS libusb then refuses every later libusb_init() in the process ("device
+  reference not released on last exit"), i.e. no USB in any later session until restart.
+diff --git a/channels/urbdrc/client/libusb/CMakeLists.txt b/channels/urbdrc/client/libusb/CMakeLists.txt
+index 5de9381..3439f34 100644
+--- a/channels/urbdrc/client/libusb/CMakeLists.txt
++++ b/channels/urbdrc/client/libusb/CMakeLists.txt
+@@ -20,7 +20,21 @@ define_channel_client_subsystem("urbdrc" "libusb" "")
+ 
+ set(${MODULE_PREFIX}_SRCS libusb_udevman.c libusb_udevice.c libusb_udevice.h)
+ 
+-set(${MODULE_PREFIX}_LIBS ${CMAKE_THREAD_LIBS_INIT} ${LIBUSB_1_LIBRARIES} winpr freerdp)
++# Load libusb with dlopen() at run time instead of linking it (libusb_dl.c), e.g. so a
++# statically linked client can ship libusb (LGPL) as a separate, replaceable library and still
++# run when it is absent. URBDRC_LIBUSB_DLOPEN_PATHS: ';' separated candidates (see libusb_dl.c).
++option(URBDRC_LIBUSB_DLOPEN "urbdrc: load libusb at run time instead of linking it" OFF)
++if(URBDRC_LIBUSB_DLOPEN)
++  list(APPEND ${MODULE_PREFIX}_SRCS libusb_dl.c)
++  set(${MODULE_PREFIX}_LIBS ${CMAKE_THREAD_LIBS_INIT} ${CMAKE_DL_LIBS} winpr freerdp)
++  if(URBDRC_LIBUSB_DLOPEN_PATHS)
++    set_source_files_properties(
++      libusb_dl.c PROPERTIES COMPILE_DEFINITIONS URBDRC_LIBUSB_DLOPEN_PATHS="${URBDRC_LIBUSB_DLOPEN_PATHS}"
++    )
++  endif()
++else()
++  set(${MODULE_PREFIX}_LIBS ${CMAKE_THREAD_LIBS_INIT} ${LIBUSB_1_LIBRARIES} winpr freerdp)
++endif()
+ 
+ include_directories(..)
+ 
+diff --git a/channels/urbdrc/client/libusb/libusb_dl.c b/channels/urbdrc/client/libusb/libusb_dl.c
+new file mode 100644
+index 0000000..3ef2406
+--- /dev/null
++++ b/channels/urbdrc/client/libusb/libusb_dl.c
+@@ -0,0 +1,250 @@
++/**
++ * FreeRDP: A Remote Desktop Protocol Implementation
++ * RemoteFX USB Redirection - libusb loaded at run time
++ *
++ * Built instead of linking libusb when URBDRC_LIBUSB_DLOPEN is ON. Every libusb function
++ * the urbdrc channel calls is defined here and forwards to a libusb-1.0 shared library that
++ * is opened with dlopen() the first time the channel initialises libusb. Without that
++ * library libusb_init() fails with LIBUSB_ERROR_NOT_SUPPORTED, the channel reports that USB
++ * redirection is unavailable and the rest of the session is unaffected. This keeps an
++ * LGPL libusb out of a statically linked client: it stays a separate, replaceable file.
++ *
++ * Search order: $FREERDP_LIBUSB_PATH (ignored for set-id processes), then
++ * URBDRC_LIBUSB_DLOPEN_PATHS (a ';' separated list fixed at build time; on macOS
++ * "@executable_path/../Frameworks/libusb-1.0.0.dylib;@executable_path/libusb-1.0.0.dylib").
++ * Bare library names are deliberately not used, so no search path decides what is loaded.
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#include <freerdp/config.h>
++
++#include <dlfcn.h>
++#include <pthread.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++#include <winpr/wlog.h>
++#include <libusb.h>
++
++#include <freerdp/channels/log.h>
++
++#define TAG CHANNELS_TAG("urbdrc.client.libusb")
++
++#ifndef URBDRC_LIBUSB_DLOPEN_PATHS
++#if defined(__APPLE__)
++#define URBDRC_LIBUSB_DLOPEN_PATHS \
++	"@executable_path/../Frameworks/libusb-1.0.0.dylib;@executable_path/libusb-1.0.0.dylib"
++#else
++#define URBDRC_LIBUSB_DLOPEN_PATHS "libusb-1.0.so.0"
++#endif
++#endif
++
++/* X(return type, name, (parameters), (arguments), value returned when libusb is missing) */
++#define URBDRC_LIBUSB_FUNCTIONS(X, V)                                                              \
++	X(int, libusb_init, (libusb_context * *ctx), (ctx), LIBUSB_ERROR_NOT_SUPPORTED)                \
++	V(libusb_exit, (libusb_context * ctx), (ctx))                                                  \
++	X(int, libusb_has_capability, (uint32_t capability), (capability), 0)                          \
++	X(const char*, libusb_error_name, (int errcode), (errcode), "LIBUSB_ERROR_NOT_SUPPORTED")       \
++	X(const char*, libusb_strerror, (int errcode), (errcode), "libusb is not available")           \
++	X(ssize_t, libusb_get_device_list, (libusb_context * ctx, libusb_device * **list),             \
++	  (ctx, list), LIBUSB_ERROR_NOT_SUPPORTED)                                                     \
++	V(libusb_free_device_list, (libusb_device * *list, int unref_devices), (list, unref_devices))  \
++	V(libusb_unref_device, (libusb_device * dev), (dev))                                           \
++	X(uint8_t, libusb_get_bus_number, (libusb_device * dev), (dev), 0)                             \
++	X(uint8_t, libusb_get_device_address, (libusb_device * dev), (dev), 0)                         \
++	X(uint8_t, libusb_get_port_number, (libusb_device * dev), (dev), 0)                            \
++	X(int, libusb_get_port_numbers, (libusb_device * dev, uint8_t * port_numbers, int len),        \
++	  (dev, port_numbers, len), LIBUSB_ERROR_NOT_SUPPORTED)                                        \
++	X(int, libusb_get_device_speed, (libusb_device * dev), (dev), LIBUSB_SPEED_UNKNOWN)            \
++	X(int, libusb_get_device_descriptor,                                                           \
++	  (libusb_device * dev, struct libusb_device_descriptor * desc), (dev, desc),                  \
++	  LIBUSB_ERROR_NOT_SUPPORTED)                                                                  \
++	X(int, libusb_get_active_config_descriptor,                                                    \
++	  (libusb_device * dev, struct libusb_config_descriptor * *config), (dev, config),             \
++	  LIBUSB_ERROR_NOT_SUPPORTED)                                                                  \
++	X(int, libusb_get_config_descriptor,                                                           \
++	  (libusb_device * dev, uint8_t config_index, struct libusb_config_descriptor * *config),      \
++	  (dev, config_index, config), LIBUSB_ERROR_NOT_SUPPORTED)                                     \
++	V(libusb_free_config_descriptor, (struct libusb_config_descriptor * config), (config))         \
++	X(int, libusb_open, (libusb_device * dev, libusb_device_handle * *dev_handle),                 \
++	  (dev, dev_handle), LIBUSB_ERROR_NOT_SUPPORTED)                                               \
++	V(libusb_close, (libusb_device_handle * dev_handle), (dev_handle))                             \
++	X(int, libusb_set_configuration, (libusb_device_handle * dev_handle, int configuration),       \
++	  (dev_handle, configuration), LIBUSB_ERROR_NOT_SUPPORTED)                                     \
++	X(int, libusb_claim_interface, (libusb_device_handle * dev_handle, int interface_number),      \
++	  (dev_handle, interface_number), LIBUSB_ERROR_NOT_SUPPORTED)                                  \
++	X(int, libusb_release_interface, (libusb_device_handle * dev_handle, int interface_number),    \
++	  (dev_handle, interface_number), LIBUSB_ERROR_NOT_SUPPORTED)                                  \
++	X(int, libusb_set_interface_alt_setting,                                                       \
++	  (libusb_device_handle * dev_handle, int interface_number, int alternate_setting),            \
++	  (dev_handle, interface_number, alternate_setting), LIBUSB_ERROR_NOT_SUPPORTED)               \
++	X(int, libusb_clear_halt, (libusb_device_handle * dev_handle, unsigned char endpoint),         \
++	  (dev_handle, endpoint), LIBUSB_ERROR_NOT_SUPPORTED)                                          \
++	X(int, libusb_reset_device, (libusb_device_handle * dev_handle), (dev_handle),                 \
++	  LIBUSB_ERROR_NOT_SUPPORTED)                                                                  \
++	X(int, libusb_kernel_driver_active, (libusb_device_handle * dev_handle, int interface_number), \
++	  (dev_handle, interface_number), LIBUSB_ERROR_NOT_SUPPORTED)                                  \
++	X(int, libusb_detach_kernel_driver, (libusb_device_handle * dev_handle, int interface_number), \
++	  (dev_handle, interface_number), LIBUSB_ERROR_NOT_SUPPORTED)                                  \
++	X(int, libusb_attach_kernel_driver, (libusb_device_handle * dev_handle, int interface_number), \
++	  (dev_handle, interface_number), LIBUSB_ERROR_NOT_SUPPORTED)                                  \
++	X(int, libusb_set_auto_detach_kernel_driver, (libusb_device_handle * dev_handle, int enable),  \
++	  (dev_handle, enable), LIBUSB_ERROR_NOT_SUPPORTED)                                            \
++	X(int, libusb_control_transfer,                                                                \
++	  (libusb_device_handle * dev_handle, uint8_t bmRequestType, uint8_t bRequest,                 \
++	   uint16_t wValue, uint16_t wIndex, unsigned char* data, uint16_t wLength,                    \
++	   unsigned int timeout),                                                                      \
++	  (dev_handle, bmRequestType, bRequest, wValue, wIndex, data, wLength, timeout),               \
++	  LIBUSB_ERROR_NOT_SUPPORTED)                                                                  \
++	X(struct libusb_transfer*, libusb_alloc_transfer, (int iso_packets), (iso_packets), NULL)      \
++	X(int, libusb_submit_transfer, (struct libusb_transfer * transfer), (transfer),                \
++	  LIBUSB_ERROR_NOT_SUPPORTED)                                                                  \
++	X(int, libusb_cancel_transfer, (struct libusb_transfer * transfer), (transfer),                \
++	  LIBUSB_ERROR_NOT_SUPPORTED)                                                                  \
++	V(libusb_free_transfer, (struct libusb_transfer * transfer), (transfer))                       \
++	X(uint32_t, libusb_transfer_get_stream_id, (struct libusb_transfer * transfer), (transfer), 0) \
++	V(libusb_transfer_set_stream_id, (struct libusb_transfer * transfer, uint32_t stream_id),      \
++	  (transfer, stream_id))                                                                       \
++	X(int, libusb_try_lock_events, (libusb_context * ctx), (ctx), 1)                               \
++	V(libusb_unlock_events, (libusb_context * ctx), (ctx))                                         \
++	X(int, libusb_event_handling_ok, (libusb_context * ctx), (ctx), 0)                             \
++	X(int, libusb_event_handler_active, (libusb_context * ctx), (ctx), 0)                          \
++	V(libusb_interrupt_event_handler, (libusb_context * ctx), (ctx))                               \
++	V(libusb_lock_event_waiters, (libusb_context * ctx), (ctx))                                    \
++	V(libusb_unlock_event_waiters, (libusb_context * ctx), (ctx))                                  \
++	X(int, libusb_wait_for_event, (libusb_context * ctx, struct timeval * tv), (ctx, tv),          \
++	  LIBUSB_ERROR_NOT_SUPPORTED)                                                                  \
++	X(int, libusb_handle_events_locked, (libusb_context * ctx, struct timeval * tv), (ctx, tv),    \
++	  LIBUSB_ERROR_NOT_SUPPORTED)                                                                  \
++	X(int, libusb_hotplug_register_callback,                                                       \
++	  (libusb_context * ctx, int events, int flags, int vendor_id, int product_id, int dev_class,  \
++	   libusb_hotplug_callback_fn cb_fn, void* user_data,                                          \
++	   libusb_hotplug_callback_handle* callback_handle),                                           \
++	  (ctx, events, flags, vendor_id, product_id, dev_class, cb_fn, user_data, callback_handle),   \
++	  LIBUSB_ERROR_NOT_SUPPORTED)                                                                  \
++	V(libusb_hotplug_deregister_callback,                                                          \
++	  (libusb_context * ctx, libusb_hotplug_callback_handle callback_handle),                      \
++	  (ctx, callback_handle))
++
++#define URBDRC_DECLARE_PTR(ret, name, params, args, fail) static ret(LIBUSB_CALL* p_##name) params;
++#define URBDRC_DECLARE_VPTR(name, params, args) static void(LIBUSB_CALL* p_##name) params;
++URBDRC_LIBUSB_FUNCTIONS(URBDRC_DECLARE_PTR, URBDRC_DECLARE_VPTR)
++
++static pthread_once_t urbdrc_libusb_once = PTHREAD_ONCE_INIT;
++static void* urbdrc_libusb_handle = NULL;
++
++static void* urbdrc_libusb_open_path(const char* path)
++{
++	void* handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
++	if (!handle)
++	{
++		const char* err = dlerror();
++		WLog_DBG(TAG, "dlopen(%s) failed: %s", path, err ? err : "?");
++	}
++	return handle;
++}
++
++static BOOL urbdrc_libusb_resolve(void* handle)
++{
++	BOOL ok = TRUE;
++#define URBDRC_RESOLVE(ret, name, params, args, fail)                         \
++	p_##name = (ret(LIBUSB_CALL*) params)(uintptr_t)dlsym(handle, #name);     \
++	if (!p_##name)                                                            \
++	{                                                                         \
++		WLog_ERR(TAG, "libusb is missing %s", #name);                         \
++		ok = FALSE;                                                           \
++	}
++#define URBDRC_RESOLVE_V(name, params, args)                                  \
++	p_##name = (void(LIBUSB_CALL*) params)(uintptr_t)dlsym(handle, #name);    \
++	if (!p_##name)                                                            \
++	{                                                                         \
++		WLog_ERR(TAG, "libusb is missing %s", #name);                         \
++		ok = FALSE;                                                           \
++	}
++	URBDRC_LIBUSB_FUNCTIONS(URBDRC_RESOLVE, URBDRC_RESOLVE_V)
++	return ok;
++}
++
++static void urbdrc_libusb_clear(void)
++{
++#define URBDRC_CLEAR(ret, name, params, args, fail) p_##name = NULL;
++#define URBDRC_CLEAR_V(name, params, args) p_##name = NULL;
++	URBDRC_LIBUSB_FUNCTIONS(URBDRC_CLEAR, URBDRC_CLEAR_V)
++}
++
++static void urbdrc_libusb_load(void)
++{
++	void* handle = NULL;
++	const char* env = (issetugid() == 0) ? getenv("FREERDP_LIBUSB_PATH") : NULL;
++
++	if (env && *env)
++		handle = urbdrc_libusb_open_path(env);
++
++	if (!handle)
++	{
++		char* list = strdup(URBDRC_LIBUSB_DLOPEN_PATHS);
++		char* save = NULL;
++		for (char* p = list ? strtok_r(list, ";", &save) : NULL; p && !handle;
++		     p = strtok_r(NULL, ";", &save))
++			handle = urbdrc_libusb_open_path(p);
++		free(list);
++	}
++
++	if (!handle)
++	{
++		WLog_ERR(TAG, "libusb-1.0 shared library not found (%s): USB redirection unavailable",
++		         URBDRC_LIBUSB_DLOPEN_PATHS);
++		return;
++	}
++
++	if (!urbdrc_libusb_resolve(handle))
++	{
++		urbdrc_libusb_clear();
++		dlclose(handle);
++		return;
++	}
++
++	{
++		Dl_info info = { 0 };
++		if (dladdr((const void*)(uintptr_t)p_libusb_init, &info) && info.dli_fname)
++			WLog_INFO(TAG, "using libusb from %s", info.dli_fname);
++	}
++	urbdrc_libusb_handle = handle;
++}
++
++static BOOL urbdrc_libusb_available(void)
++{
++	(void)pthread_once(&urbdrc_libusb_once, urbdrc_libusb_load);
++	return urbdrc_libusb_handle != NULL;
++}
++
++/* libusb_init is the only entry point reached before any other call: it loads the library.
++ * Everything else can only be called with objects libusb handed out, so it is loaded then;
++ * the checks below are a safety net. */
++#define URBDRC_DEFINE(ret, name, params, args, fail)  \
++	ret LIBUSB_CALL name params                       \
++	{                                                 \
++		if (!urbdrc_libusb_available() || !p_##name) \
++			return fail;                              \
++		return p_##name args;                         \
++	}
++#define URBDRC_DEFINE_V(name, params, args)           \
++	void LIBUSB_CALL name params                      \
++	{                                                 \
++		if (!urbdrc_libusb_available() || !p_##name) \
++			return;                                   \
++		p_##name args;                                \
++	}
++URBDRC_LIBUSB_FUNCTIONS(URBDRC_DEFINE, URBDRC_DEFINE_V)
+diff --git a/channels/urbdrc/client/libusb/libusb_udevice.c b/channels/urbdrc/client/libusb/libusb_udevice.c
+index 1d65e7c..1b7cd36 100644
+--- a/channels/urbdrc/client/libusb/libusb_udevice.c
++++ b/channels/urbdrc/client/libusb/libusb_udevice.c
+@@ -852,6 +852,8 @@ libusb_udev_complete_msconfig_setup(IUDEVICE* idev, MSUSB_CONFIG_DESCRIPTOR* MsC
+ 
+ WINPR_ATTR_NODISCARD
+ static BOOL libusb_udev_detach_kernel_driver(IUDEVICE* idev);
++WINPR_ATTR_NODISCARD
++static BOOL udev_may_reset(UDEVICE* udev);
+ 
+ WINPR_ATTR_NODISCARD
+ static int libusb_udev_select_configuration(IUDEVICE* idev, UINT32 bConfigurationValue)
+@@ -1251,6 +1253,10 @@ static BOOL libusb_udev_detach_kernel_driver(IUDEVICE* idev)
+ 			{
+ 				err = libusb_detach_kernel_driver(pdev->libusb_handle, number);
+ 				log_libusb_result(urbdrc->log, WLOG_DEBUG, "libusb_detach_kernel_driver", err);
++#if defined(__APPLE__)
++				if (err == LIBUSB_SUCCESS)
++					pdev->darwin_captures++;
++#endif
+ 			}
+ 		}
+ 
+@@ -1280,7 +1286,7 @@ static BOOL libusb_udev_attach_kernel_driver(IUDEVICE* idev)
+ 
+ 		log_libusb_result(pdev->urbdrc->log, WLOG_DEBUG, "libusb_release_interface", err);
+ 
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__APPLE__)
+ 		if (err != LIBUSB_ERROR_NO_DEVICE)
+ 		{
+ 			err = libusb_attach_kernel_driver(pdev->libusb_handle, number);
+@@ -1290,6 +1296,17 @@ static BOOL libusb_udev_attach_kernel_driver(IUDEVICE* idev)
+ #endif
+ 	}
+ 
++#if defined(__APPLE__)
++	/* libusb on macOS re-enumerates the device whenever its capture count drops to 0 (even
++	 * from 0 to -1), so attach must never be called for a capture that did not happen. */
++	while ((pdev->darwin_captures > 0) && (err != LIBUSB_ERROR_NO_DEVICE))
++	{
++		pdev->darwin_captures--;
++		err = libusb_attach_kernel_driver(pdev->libusb_handle, 0);
++		log_libusb_result(pdev->urbdrc->log, WLOG_DEBUG, "libusb_attach_kernel_driver", err);
++	}
++#endif
++
+ 	return TRUE;
+ }
+ 
+@@ -1417,6 +1434,13 @@ static int libusb_udev_reset_device(IUDEVICE* idev)
+ 		return -1;
+ 
+ 	URBDRC_PLUGIN* urbdrc = pdev->urbdrc;
++#if defined(__APPLE__)
++	if (!udev_may_reset(pdev))
++	{
++		WLog_Print(urbdrc->log, WLOG_WARN, "not resetting a device a macOS driver owns");
++		return LIBUSB_ERROR_ACCESS;
++	}
++#endif
+ 	const int ret = libusb_reset_device(pdev->libusb_handle);
+ 	log_libusb_result(urbdrc->log, WLOG_DEBUG, "libusb_reset_device", ret);
+ 	return ret;
+@@ -1746,6 +1770,71 @@ static void udev_set_UsbDevice(IUDEVICE* idev, UINT32 val)
+ 	pdev->UsbDevice = val;
+ }
+ 
++#if defined(__APPLE__)
++/* macOS: a device whose interfaces are bound to a macOS driver (kext or DriverKit: HID, mass
++ * storage, audio, video, CDC/serial, network, ...) can only be taken over with root or the
++ * restricted com.apple.vm.device-access entitlement; libusb then captures the whole device.
++ * Without them libusb_detach_kernel_driver() fails with LIBUSB_ERROR_ACCESS before touching
++ * the device. Such a device must not be announced to the server, and must never be reset:
++ * on macOS libusb_reset_device() re-enumerates it (a mounted disk would be dropped). */
++WINPR_ATTR_NODISCARD
++static BOOL udev_darwin_driver_active(UDEVICE* pdev)
++{
++	if (!pdev->LibusbConfig || !pdev->libusb_handle)
++		return TRUE;
++	for (unsigned i = 0; i < pdev->LibusbConfig->bNumInterfaces; i++)
++	{
++		const int number = func_get_interface_number(pdev->LibusbConfig, i);
++		if ((number < 0) || (libusb_kernel_driver_active(pdev->libusb_handle, number) == 1))
++			return TRUE;
++	}
++	return FALSE;
++}
++
++WINPR_ATTR_NODISCARD
++static BOOL udev_darwin_take_device(URBDRC_PLUGIN* urbdrc, UDEVICE* pdev)
++{
++	for (unsigned i = 0; i < pdev->LibusbConfig->bNumInterfaces; i++)
++	{
++		const int number = func_get_interface_number(pdev->LibusbConfig, i);
++		if (number < 0)
++			return FALSE;
++		if (libusb_kernel_driver_active(pdev->libusb_handle, number) != 1)
++			continue;
++
++		const int rc = libusb_detach_kernel_driver(pdev->libusb_handle, number);
++		if (rc == LIBUSB_SUCCESS)
++		{
++			pdev->darwin_captures++;
++			continue;
++		}
++
++		WLog_Print(urbdrc->log, WLOG_ERROR,
++		           "USB device %04" PRIx16 ":%04" PRIx16 " (bus %" PRIu8 ", address %" PRIu8
++		           ") is in use by a macOS driver (interface %d) and is not redirected: %s. "
++		           "Taking it over requires root or the com.apple.vm.device-access entitlement.",
++		           pdev->devDescriptor ? pdev->devDescriptor->idVendor : 0,
++		           pdev->devDescriptor ? pdev->devDescriptor->idProduct : 0,
++		           libusb_get_bus_number(pdev->libusb_dev),
++		           libusb_get_device_address(pdev->libusb_dev), number, libusb_error_name(rc));
++		return FALSE;
++	}
++	return TRUE;
++}
++#endif
++
++WINPR_ATTR_NODISCARD
++static BOOL udev_may_reset(UDEVICE* udev)
++{
++#if defined(__APPLE__)
++	/* only a device this client owns: captured, or with no macOS driver bound */
++	return (udev->darwin_captures > 0) || !udev_darwin_driver_active(udev);
++#else
++	WINPR_UNUSED(udev);
++	return TRUE;
++#endif
++}
++
+ static void udev_free(IUDEVICE* idev)
+ {
+ 	int rc = 0;
+@@ -1758,14 +1847,15 @@ static void udev_free(IUDEVICE* idev)
+ 	urbdrc = udev->urbdrc;
+ 
+ 	libusb_udev_cancel_all_transfer_request(&udev->iface);
+-	if (udev->libusb_handle)
++	if (udev->libusb_handle && udev_may_reset(udev))
+ 	{
+ 		rc = libusb_reset_device(udev->libusb_handle);
+ 
+ 		log_libusb_result(urbdrc->log, WLOG_ERROR, "libusb_reset_device", rc);
+ 	}
+ 
+-	while (ArrayList_Count(udev->request_queue) > 0)
++	/* request_queue is still NULL when udev_init fails early */
++	while (udev->request_queue && (ArrayList_Count(udev->request_queue) > 0))
+ 	{
+ 		/* HACK: We need to wait until the cancel transfer has been processed by
+ 		 * poll_libusb_events
+@@ -1862,8 +1952,10 @@ static int udev_get_device_handle(URBDRC_PLUGIN* urbdrc, libusb_context* ctx, UD
+ 				continue;
+ 			}
+ 
++#if !defined(__APPLE__)
+ 			/* also detach a late-bound kernel driver when an interface is claimed */
+ 			(void)libusb_set_auto_detach_kernel_driver(pdev->libusb_handle, 1);
++#endif
+ 
+ 			/* get port number */
+ 			error = libusb_get_port_numbers(dev, port_numbers, sizeof(port_numbers));
+@@ -1883,6 +1975,10 @@ static int udev_get_device_handle(URBDRC_PLUGIN* urbdrc, libusb_context* ctx, UD
+ 			                pdev->port_number);
+ 
+ 			WLog_Print(urbdrc->log, WLOG_DEBUG, "  DevPath: %s", pdev->path);
++			/* the handle holds its own reference, and pdev->libusb_dev the caller's: drop
++			 * this list's one (it leaked; libusb on macOS then refuses every later
++			 * libusb_init in the process: "device reference not released on last exit") */
++			libusb_unref_device(dev);
+ 		}
+ 	}
+ 	libusb_free_device_list(libusb_list, 0);
+@@ -1966,6 +2062,11 @@ static IUDEVICE* udev_init(URBDRC_PLUGIN* urbdrc, libusb_context* context, LIBUS
+ 		goto fail;
+ 	}
+ 
++#if defined(__APPLE__)
++	if (!udev_darwin_take_device(urbdrc, pdev))
++		goto fail;
++#endif
++
+ 	config_temp = pdev->LibusbConfig;
+ 	/* get the first interface and first altsetting */
+ 	interface_temp = config_temp->interface[0].altsetting[0];
+diff --git a/channels/urbdrc/client/libusb/libusb_udevice.h b/channels/urbdrc/client/libusb/libusb_udevice.h
+index 1661bd0..9951b55 100644
+--- a/channels/urbdrc/client/libusb/libusb_udevice.h
++++ b/channels/urbdrc/client/libusb/libusb_udevice.h
+@@ -65,6 +65,11 @@ typedef struct
+ 	wArrayList* request_queue;
+ 
+ 	URBDRC_PLUGIN* urbdrc;
++#if defined(__APPLE__)
++	/* successful libusb_detach_kernel_driver() calls, each owed a libusb_attach_kernel_driver()
++	 * (macOS captures the whole device; libusb counts captures per device) */
++	UINT32 darwin_captures;
++#endif
+ } UDEVICE;
+ typedef UDEVICE* PUDEVICE;
+ 
+diff --git a/channels/urbdrc/client/libusb/libusb_udevman.c b/channels/urbdrc/client/libusb/libusb_udevman.c
+index 5d02d58..e7b26d4 100644
+--- a/channels/urbdrc/client/libusb/libusb_udevman.c
++++ b/channels/urbdrc/client/libusb/libusb_udevman.c
+@@ -468,6 +468,8 @@ static void udevman_free(UDEVMAN* udevman)
+ 	udevman_unregister_all_udevices(&udevman->iface);
+ 
+ 	udevman->running = FALSE;
++	if (udevman->context)
++		libusb_interrupt_event_handler(udevman->context);
+ 	if (udevman->thread)
+ 	{
+ 		(void)WaitForSingleObject(udevman->thread, INFINITE);
+@@ -700,9 +702,12 @@ static UINT urbdrc_udevman_register_devices(UDEVMAN* udevman, const char* device
+ 
+ 		if (add_by_addr)
+ 		{
++			/* an absent or unusable device is not fatal (as with id:), otherwise the failure
++			 * takes the whole dynamic channel manager - graphics, audio, ... - down with it */
+ 			if (!add_device(&udevman->iface, DEVICE_ADD_FLAG_BUS | DEVICE_ADD_FLAG_DEV, (UINT8)id1,
+ 			                (UINT8)id2, 0, 0))
+-				return CHANNEL_RC_INITIALIZATION_ERROR;
++				WLog_WARN(TAG, "Could not redirect usb device at bus %" PRIu16 " address %" PRIu16,
++				          id1, id2);
+ 		}
+ 		else
+ 		{
+@@ -879,7 +884,9 @@ static void udevman_load_interface(UDEVMAN* udevman)
+ static BOOL poll_libusb_events(UDEVMAN* udevman)
+ {
+ 	int rc = LIBUSB_SUCCESS;
+-	struct timeval tv = { 0, 500 };
++	/* completions and hotplug events end the wait at once; the timeout only bounds how
++	 * often an idle channel wakes up (was 500 us: ~2000 wake-ups/s for the whole session) */
++	struct timeval tv = { 0, 100000 };
+ 	if (libusb_try_lock_events(udevman->context) == 0)
+ 	{
+ 		if (libusb_event_handling_ok(udevman->context))
+diff --git a/channels/urbdrc/client/urbdrc_main.c b/channels/urbdrc/client/urbdrc_main.c
+index d815cab..55dc6a4 100644
+--- a/channels/urbdrc/client/urbdrc_main.c
++++ b/channels/urbdrc/client/urbdrc_main.c
+@@ -788,9 +788,13 @@ static UINT urbdrc_plugin_initialize(IWTSPlugin* pPlugin, IWTSVirtualChannelMana
+ 	IUDEVMAN* udevman = nullptr;
+ 	char channelName[sizeof(URBDRC_CHANNEL_NAME)] = { URBDRC_CHANNEL_NAME };
+ 
+-	if (!urbdrc || !urbdrc->udevman)
++	if (!urbdrc)
+ 		return ERROR_INVALID_PARAMETER;
+ 
++	/* No USB backend (see urbdrc_DVCPluginEntry): no listener, the server sees no URBDRC. */
++	if (!urbdrc->udevman)
++		return CHANNEL_RC_OK;
++
+ 	if (urbdrc->initialized)
+ 	{
+ 		WLog_ERR(TAG, "[%s] channel initialized twice, aborting", URBDRC_CHANNEL_NAME);
+@@ -1102,7 +1106,17 @@ FREERDP_ENTRY_POINT(UINT VCAPITYPE urbdrc_DVCPluginEntry(IDRDYNVC_ENTRY_POINTS*
+ 	if (!urbdrc->subsystem && !urbdrc_set_subsystem(urbdrc, "libusb"))
+ 		goto fail;
+ 
+-	return urbdrc_load_udevman_addin(&urbdrc->iface, urbdrc->subsystem, args);
++	status = urbdrc_load_udevman_addin(&urbdrc->iface, urbdrc->subsystem, args);
++	if (status != CHANNEL_RC_OK)
++	{
++		/* e.g. libusb missing or failing to initialise: carry on without USB redirection
++		 * instead of failing every dynamic channel of the session */
++		WLog_Print(urbdrc->log, WLOG_ERROR,
++		           "USB redirection unavailable: subsystem %s failed [0x%08" PRIx32 "]",
++		           urbdrc->subsystem, status);
++		return CHANNEL_RC_OK;
++	}
++	return CHANNEL_RC_OK;
+ fail:
+ 	return status;
+ }

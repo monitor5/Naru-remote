@@ -1,0 +1,139 @@
+diff --git a/channels/audin/client/audin_main.c b/channels/audin/client/audin_main.c
+index 2f90b86..42acf32 100644
+--- a/channels/audin/client/audin_main.c
++++ b/channels/audin/client/audin_main.c
+@@ -480,6 +480,25 @@ static UINT audin_receive_wave_data(const AUDIO_FORMAT* format, const BYTE* data
+ 	return CHANNEL_RC_OK;
+ }
+ 
++static void audin_publish_format(AUDIN_PLUGIN* audin)
++{
++	WINPR_ASSERT(audin);
++
++	rdpContext* context = audin->rdpcontext;
++	if (!context || !context->pubSub || !audin->format)
++		return;
++
++	AudioFormatChangedEventArgs e = WINPR_C_ARRAY_INIT;
++	EventArgsInit(&e, "audin");
++	e.capture = TRUE;
++	e.wFormatTag = audin->format->wFormatTag;
++	e.nChannels = audin->format->nChannels;
++	e.nSamplesPerSec = audin->format->nSamplesPerSec;
++	e.nAvgBytesPerSec = audin->format->nAvgBytesPerSec;
++	e.wBitsPerSample = audin->format->wBitsPerSample;
++	(void)PubSub_OnAudioFormatChanged(context->pubSub, context, &e);
++}
++
+ static BOOL audin_open_device(AUDIN_PLUGIN* audin, AUDIN_CHANNEL_CALLBACK* callback)
+ {
+ 	UINT error = ERROR_INTERNAL_ERROR;
+@@ -559,6 +578,7 @@ static BOOL audin_open_device(AUDIN_PLUGIN* audin, AUDIN_CHANNEL_CALLBACK* callb
+ 		return FALSE;
+ 	}
+ 
++	audin_publish_format(audin);
+ 	return TRUE;
+ }
+ 
+@@ -677,6 +697,7 @@ static UINT audin_process_format_change(AUDIN_PLUGIN* audin, AUDIN_CHANNEL_CALLB
+ 	if (audin->device && audin_same_stream(previous, audin->format))
+ 	{
+ 		WLog_Print(audin->log, WLOG_DEBUG, "only the bit rate changed, the capture goes on");
++		audin_publish_format(audin);
+ 	}
+ 	else
+ 	{
+diff --git a/channels/rdpsnd/client/rdpsnd_main.c b/channels/rdpsnd/client/rdpsnd_main.c
+index e93d8f7..c620b2f 100644
+--- a/channels/rdpsnd/client/rdpsnd_main.c
++++ b/channels/rdpsnd/client/rdpsnd_main.c
+@@ -428,6 +428,26 @@ static BOOL rdpsnd_apply_volume(rdpsndPlugin* rdpsnd)
+ 	return TRUE;
+ }
+ 
++static void rdpsnd_publish_format(rdpsndPlugin* rdpsnd, const AUDIO_FORMAT* format)
++{
++	WINPR_ASSERT(rdpsnd);
++	WINPR_ASSERT(format);
++
++	rdpContext* context = rdpsnd->rdpcontext;
++	if (!context || !context->pubSub)
++		return;
++
++	AudioFormatChangedEventArgs e = WINPR_C_ARRAY_INIT;
++	EventArgsInit(&e, "rdpsnd");
++	e.capture = FALSE;
++	e.wFormatTag = format->wFormatTag;
++	e.nChannels = format->nChannels;
++	e.nSamplesPerSec = format->nSamplesPerSec;
++	e.nAvgBytesPerSec = format->nAvgBytesPerSec;
++	e.wBitsPerSample = format->wBitsPerSample;
++	(void)PubSub_OnAudioFormatChanged(context->pubSub, context, &e);
++}
++
+ /* Formats that differ only in nAvgBytesPerSec are the same stream for the device and the
+  * decoder: Windows offers eight AAC formats from 192 down to 16 kbit/s and moves between them as
+  * the link changes. */
+@@ -471,6 +491,7 @@ static BOOL rdpsnd_ensure_device_is_open(rdpsndPlugin* rdpsnd, UINT16 wFormatNo,
+ 		           rdpsnd->ClientFormats[rdpsnd->wCurrentFormatNo].nAvgBytesPerSec,
+ 		           format->nAvgBytesPerSec);
+ 		rdpsnd->wCurrentFormatNo = wFormatNo;
++		rdpsnd_publish_format(rdpsnd, format);
+ 	}
+ 
+ 	if (!rdpsnd->isOpen || (wFormatNo != rdpsnd->wCurrentFormatNo) ||
+@@ -518,6 +539,7 @@ static BOOL rdpsnd_ensure_device_is_open(rdpsndPlugin* rdpsnd, UINT16 wFormatNo,
+ 
+ 		rdpsnd->isOpen = TRUE;
+ 		rdpsnd->wCurrentFormatNo = wFormatNo;
++		rdpsnd_publish_format(rdpsnd, format);
+ 		rdpsnd->FormatUpdateSinceOpened = FALSE;
+ 		rdpsnd->startPlayTime = 0;
+ 		rdpsnd->totalPlaySize = 0;
+diff --git a/include/freerdp/event.h b/include/freerdp/event.h
+index f1cd9bd..5a91e20 100644
+--- a/include/freerdp/event.h
++++ b/include/freerdp/event.h
+@@ -24,6 +24,9 @@
+ 
+ #include <winpr/collections.h>
+ 
++/** AudioFormatChangedEventArgs is available */
++#define FREERDP_HAVE_AUDIO_FORMAT_EVENT 1
++
+ #ifdef __cplusplus
+ extern "C"
+ {
+@@ -131,6 +134,18 @@ extern "C"
+ 	UINT64 now;
+ 	DEFINE_EVENT_END(Timer)
+ 
++	/** The audio format a sound channel uses changed: playback (rdpsnd) started a stream or the
++	 *  server moved to another format, or the microphone (audin) opened with a format. Raised
++	 *  on the channel's thread. */
++	DEFINE_EVENT_BEGIN(AudioFormatChanged)
++	BOOL capture; /**< FALSE: rdpsnd (playback), TRUE: audin (microphone) */
++	UINT16 wFormatTag;
++	UINT16 nChannels;
++	UINT32 nSamplesPerSec;
++	UINT32 nAvgBytesPerSec; /**< as negotiated; for compressed formats the nominal bit rate / 8 */
++	UINT16 wBitsPerSample;
++	DEFINE_EVENT_END(AudioFormatChanged)
++
+ 	DEFINE_EVENT_BEGIN(GraphicsReset)
+ 	UINT32 width;
+ 	UINT32 height;
+diff --git a/libfreerdp/core/freerdp.c b/libfreerdp/core/freerdp.c
+index 7ebe143..f84b565 100644
+--- a/libfreerdp/core/freerdp.c
++++ b/libfreerdp/core/freerdp.c
+@@ -806,7 +806,7 @@ static wEventType FreeRDP_Events[] = {
+ 	DEFINE_EVENT_ENTRY(Activated),           DEFINE_EVENT_ENTRY(Timer),
+ 	DEFINE_EVENT_ENTRY(GraphicsReset),       DEFINE_EVENT_ENTRY(UserNotification),
+ 	DEFINE_EVENT_ENTRY(ChannelInitialized),  DEFINE_EVENT_ENTRY(ChannelTerminated),
+-	DEFINE_EVENT_ENTRY(StateChanged)
++	DEFINE_EVENT_ENTRY(StateChanged),        DEFINE_EVENT_ENTRY(AudioFormatChanged)
+ };
+ 
+ /** Allocator function for a rdp context.

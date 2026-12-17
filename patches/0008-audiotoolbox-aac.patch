@@ -1,0 +1,1111 @@
+AAC audio through Apple AudioToolbox (no FFmpeg / fdk-aac / faad2 / faac), client engine.
+
+libfreerdp/codec/dsp_audiotoolbox.c/.h: an AudioConverter based AAC-LC decoder and encoder in the
+dsp layer, built when WITH_AUDIOTOOLBOX_DSP (cmake, default ON on Apple when neither FFmpeg dsp nor
+fdk-aac is used). Decoder: one raw access unit per call (how Windows sends rdpsnd AAC; ADTS frames
+are recognised by their syncword and split), AudioSpecificConfig from the format's extra bytes
+(bare or behind a HEAACWAVEINFO header) or built from rate/channels, output 16 bit interleaved PCM
+at the negotiated rate and channel count (what rdpsnd opens the device with); a unit that does not
+decode resets the converter and plays as 1024 frames of silence, so the clock keeps going.
+Only AAC-LC, 1-2 channels, MPEG-4 sample rates (HE-AAC would decode at twice the rate).
+Encoder: PCM of any rate (AudioToolbox resamples) after the dsp channel mix, raw access units out,
+bit rate nAvgBytesPerSec*8 clamped to what the encoder offers.
+dsp.c: supports/decode/encode/reset/free dispatch.
+rdpsnd client: formats that differ only in nAvgBytesPerSec (Windows offers AAC at 192..16 kbit/s and
+moves between them) keep the device and the decoder open; the "Opening device" line is INFO and
+names rate/channels/bit rate.
+audin client: AAC is sent one access unit (1024 frames) per Data PDU (raw units have no length).
+
+diff --git a/channels/audin/client/audin_main.c b/channels/audin/client/audin_main.c
+index c9b7af5..2f90b86 100644
+--- a/channels/audin/client/audin_main.c
++++ b/channels/audin/client/audin_main.c
+@@ -460,6 +460,16 @@ static UINT audin_receive_wave_data(const AUDIO_FORMAT* format, const BYTE* data
+ 			chunk = frames * frame_bytes;
+ 	}
+ 
++	/* AAC goes out as raw access units without a length field: one unit (1024 frames of the
++	 * negotiated rate) per Data PDU, so the server can tell where each one ends */
++	if ((audin->format->wFormatTag == WAVE_FORMAT_AAC_MS) && (frame_bytes > 0) &&
++	    (audin->format->nSamplesPerSec > 0))
++	{
++		const size_t frames = 1024ull * format->nSamplesPerSec / audin->format->nSamplesPerSec;
++		if (frames > 0)
++			chunk = frames * frame_bytes;
++	}
++
+ 	for (size_t offset = 0; offset < size; offset += chunk)
+ 	{
+ 		const UINT error = audin_send_wave_data(audin, callback, format, &data[offset],
+diff --git a/channels/rdpsnd/client/rdpsnd_main.c b/channels/rdpsnd/client/rdpsnd_main.c
+index e6758c7..e93d8f7 100644
+--- a/channels/rdpsnd/client/rdpsnd_main.c
++++ b/channels/rdpsnd/client/rdpsnd_main.c
+@@ -428,6 +428,29 @@ static BOOL rdpsnd_apply_volume(rdpsndPlugin* rdpsnd)
+ 	return TRUE;
+ }
+ 
++/* Formats that differ only in nAvgBytesPerSec are the same stream for the device and the
++ * decoder: Windows offers eight AAC formats from 192 down to 16 kbit/s and moves between them as
++ * the link changes. */
++WINPR_ATTR_NODISCARD
++static BOOL rdpsnd_same_stream(const AUDIO_FORMAT* a, const AUDIO_FORMAT* b)
++{
++	if (!a || !b)
++		return FALSE;
++
++	if ((a->wFormatTag != b->wFormatTag) || (a->nChannels != b->nChannels) ||
++	    (a->nSamplesPerSec != b->nSamplesPerSec) || (a->nBlockAlign != b->nBlockAlign) ||
++	    (a->wBitsPerSample != b->wBitsPerSample) || (a->cbSize != b->cbSize))
++		return FALSE;
++
++	if (a->cbSize == 0)
++		return TRUE;
++
++	if (!a->data || !b->data)
++		return FALSE;
++
++	return memcmp(a->data, b->data, a->cbSize) == 0;
++}
++
+ WINPR_ATTR_NODISCARD
+ static BOOL rdpsnd_ensure_device_is_open(rdpsndPlugin* rdpsnd, UINT16 wFormatNo,
+                                          const AUDIO_FORMAT* format)
+@@ -436,6 +459,20 @@ static BOOL rdpsnd_ensure_device_is_open(rdpsndPlugin* rdpsnd, UINT16 wFormatNo,
+ 		return FALSE;
+ 	WINPR_ASSERT(format);
+ 
++	if (rdpsnd->isOpen && !rdpsnd->FormatUpdateSinceOpened &&
++	    (wFormatNo != rdpsnd->wCurrentFormatNo) &&
++	    (rdpsnd->wCurrentFormatNo < rdpsnd->NumberOfClientFormats) &&
++	    rdpsnd_same_stream(&rdpsnd->ClientFormats[rdpsnd->wCurrentFormatNo], format))
++	{
++		/* Reopening would drop the queued sound and the decoder state */
++		WLog_Print(rdpsnd->log, WLOG_DEBUG, "%s format %" PRIu16 " -> %" PRIu16 ": bit rate %" PRIu32
++		           " -> %" PRIu32 " byte/s, same stream",
++		           rdpsnd_is_dyn_str(rdpsnd->dynamic), rdpsnd->wCurrentFormatNo, wFormatNo,
++		           rdpsnd->ClientFormats[rdpsnd->wCurrentFormatNo].nAvgBytesPerSec,
++		           format->nAvgBytesPerSec);
++		rdpsnd->wCurrentFormatNo = wFormatNo;
++	}
++
+ 	if (!rdpsnd->isOpen || (wFormatNo != rdpsnd->wCurrentFormatNo) ||
+ 	    rdpsnd->FormatUpdateSinceOpened)
+ 	{
+@@ -460,9 +497,12 @@ static BOOL rdpsnd_ensure_device_is_open(rdpsndPlugin* rdpsnd, UINT16 wFormatNo,
+ 			}
+ 		}
+ 
+-		WLog_Print(rdpsnd->log, WLOG_DEBUG, "%s Opening device with format %s [backend %s]",
++		WLog_Print(rdpsnd->log, WLOG_INFO,
++		           "%s Opening device with format %s %" PRIu32 " Hz %" PRIu16 " ch %" PRIu32
++		           " byte/s [backend %s]",
+ 		           rdpsnd_is_dyn_str(rdpsnd->dynamic),
+-		           audio_format_get_tag_string(format->wFormatTag),
++		           audio_format_get_tag_string(format->wFormatTag), format->nSamplesPerSec,
++		           format->nChannels, format->nAvgBytesPerSec,
+ 		           audio_format_get_tag_string(deviceFormat.wFormatTag));
+ 		rc = IFCALLRESULT(FALSE, rdpsnd->device->Open, rdpsnd->device, &deviceFormat,
+ 		                  rdpsnd->latency);
+diff --git a/cmake/ConfigOptions.cmake b/cmake/ConfigOptions.cmake
+index da63a90..48d120d 100644
+--- a/cmake/ConfigOptions.cmake
++++ b/cmake/ConfigOptions.cmake
+@@ -148,6 +148,10 @@ cmake_dependent_option(WITH_RDPEUDP_SERVER "[experimental] Server UDP multitrans
+ option(WITH_FFMPEG "Enable FFMPEG for audio/video encoding/decoding" ON)
+ cmake_dependent_option(WITH_DSP_FFMPEG "Use FFMPEG for audio encoding/decoding" ON "WITH_FFMPEG" OFF)
+ cmake_dependent_option(WITH_VIDEO_FFMPEG "Use FFMPEG for video encoding/decoding" ON "WITH_FFMPEG" OFF)
++cmake_dependent_option(
++  WITH_AUDIOTOOLBOX_DSP "Use Apple AudioToolbox for AAC audio encoding/decoding" ON
++  "APPLE;NOT WITH_DSP_FFMPEG;NOT WITH_FDK_AAC" OFF
++)
+ 
+ if(WITH_VIDEOTOOLBOX OR WITH_VAAPI OR WITH_VAAPI_H264_ENCODING)
+   message(
+diff --git a/include/config/config.h.in b/include/config/config.h.in
+index b33a9a3..c45b9f2 100644
+--- a/include/config/config.h.in
++++ b/include/config/config.h.in
+@@ -62,6 +62,7 @@
+ #cmakedefine WITH_OPENCL
+ #cmakedefine WITH_MEDIA_FOUNDATION
+ #cmakedefine WITH_MEDIACODEC
++#cmakedefine WITH_AUDIOTOOLBOX_DSP
+ #cmakedefine WITH_GFX_AV1
+ #cmakedefine WITH_GFX_AV2
+ #cmakedefine WITH_GFX_AV2_I444
+diff --git a/libfreerdp/CMakeLists.txt b/libfreerdp/CMakeLists.txt
+index 17f8f62..9e21345 100644
+--- a/libfreerdp/CMakeLists.txt
++++ b/libfreerdp/CMakeLists.txt
+@@ -218,7 +218,7 @@ foreach(${MODULE_PREFIX}_SUBMODULE ${${MODULE_PREFIX}_SUBMODULES})
+   add_subdirectory(${${MODULE_PREFIX}_SUBMODULE})
+ endforeach()
+ 
+-if(NOT WITH_DSP_FFMPEG AND NOT WITH_FAAC AND NOT WITH_FDK_AAC)
++if(NOT WITH_DSP_FFMPEG AND NOT WITH_FAAC AND NOT WITH_FDK_AAC AND NOT WITH_AUDIOTOOLBOX_DSP)
+   message(WARNING "Compiling without WITH_DSP_FFMPEG, WITH_FAAC and WITH_FDK_AAC. AAC encoder support disabled")
+ endif()
+ 
+diff --git a/libfreerdp/codec/CMakeLists.txt b/libfreerdp/codec/CMakeLists.txt
+index 1beed11..a3d979a 100644
+--- a/libfreerdp/codec/CMakeLists.txt
++++ b/libfreerdp/codec/CMakeLists.txt
+@@ -308,6 +308,12 @@ if(WIN32 AND WITH_MEDIA_FOUNDATION)
+   set(CODEC_SRCS ${CODEC_SRCS} h264_mf.c)
+ endif()
+ 
++if(WITH_AUDIOTOOLBOX_DSP)
++  list(APPEND CODEC_SRCS dsp_audiotoolbox.c dsp_audiotoolbox.h)
++  find_library(AUDIOTOOLBOX_FRAMEWORK AudioToolbox REQUIRED)
++  list(APPEND CODEC_LIBS ${AUDIOTOOLBOX_FRAMEWORK})
++endif()
++
+ if(ANDROID AND WITH_MEDIACODEC)
+   include(WarnExperimental)
+   warn_experimental("Experimental encoders/decoders for H264 and AAC" "-DWITH_MEDIACODEC=OFF")
+diff --git a/libfreerdp/codec/dsp.c b/libfreerdp/codec/dsp.c
+index 04940df..a9310d0 100644
+--- a/libfreerdp/codec/dsp.c
++++ b/libfreerdp/codec/dsp.c
+@@ -40,6 +40,10 @@
+ #include "dsp_mediacodec.h"
+ #endif
+ 
++#if defined(WITH_AUDIOTOOLBOX_DSP)
++#include "dsp_audiotoolbox.h"
++#endif
++
+ #if !defined(WITH_DSP_FFMPEG)
+ #if defined(WITH_GSM)
+ #include <gsm/gsm.h>
+@@ -1466,6 +1470,9 @@ void freerdp_dsp_context_free(FREERDP_DSP_CONTEXT* context)
+ 	freerdp_dsp_ffmpeg_context_free(context);
+ #else
+ 
++#if defined(WITH_AUDIOTOOLBOX_DSP)
++	audiotoolbox_aac_dsp_uninit(&context->common);
++#endif
+ 	freerdp_dsp_common_context_uninit(&context->common);
+ 
+ #if defined(WITH_GSM)
+@@ -1546,6 +1553,13 @@ BOOL freerdp_dsp_encode(FREERDP_DSP_CONTEXT* WINPR_RESTRICT context,
+ 
+ 	format.nChannels = context->common.format.nChannels;
+ 
++#if defined(WITH_AUDIOTOOLBOX_DSP)
++	/* AudioToolbox converts the sample rate itself */
++	if (context->common.format.wFormatTag == WAVE_FORMAT_AAC_MS)
++		return audiotoolbox_aac_dsp_encode(&context->common, &format, resampleData, resampleLength,
++		                                   out);
++#endif
++
+ 	const BYTE* data = nullptr;
+ 	if (!freerdp_dsp_resample(context, resampleData, resampleLength, &format, &data, &length))
+ 		return FALSE;
+@@ -1645,7 +1659,11 @@ BOOL freerdp_dsp_decode(FREERDP_DSP_CONTEXT* WINPR_RESTRICT context,
+ 		case WAVE_FORMAT_MPEGLAYER3:
+ 			return freerdp_dsp_decode_mp3(context, data, length, out);
+ #endif
+-#if defined(WITH_FAAD2)
++#if defined(WITH_AUDIOTOOLBOX_DSP)
++
++		case WAVE_FORMAT_AAC_MS:
++			return audiotoolbox_aac_dsp_decode(&context->common, srcFormat, data, length, out);
++#elif defined(WITH_FAAD2)
+ 
+ 		case WAVE_FORMAT_AAC_MS:
+ 			return freerdp_dsp_decode_faad(context, data, length, out);
+@@ -1723,6 +1741,9 @@ BOOL freerdp_dsp_supports_format(const AUDIO_FORMAT* WINPR_RESTRICT format, BOOL
+ #endif
+ 
+ 		case WAVE_FORMAT_AAC_MS:
++#if defined(WITH_AUDIOTOOLBOX_DSP)
++			return audiotoolbox_aac_dsp_supports_format(format, encode);
++#endif
+ #if defined(WITH_FAAD2)
+ 			if (!encode)
+ 				return TRUE;
+@@ -1781,6 +1802,9 @@ BOOL freerdp_dsp_context_reset(FREERDP_DSP_CONTEXT* WINPR_RESTRICT context,
+ #if defined(WITH_DSP_FFMPEG)
+ 	return freerdp_dsp_ffmpeg_context_reset(context, targetFormat);
+ #else
++#if defined(WITH_AUDIOTOOLBOX_DSP)
++	audiotoolbox_aac_dsp_uninit(&context->common);
++#endif
+ 	ZeroMemory(&context->adpcm, sizeof(context->adpcm));
+ 	context->common.format = *targetFormat;
+ 
+@@ -1941,6 +1965,10 @@ BOOL freerdp_dsp_context_reset(FREERDP_DSP_CONTEXT* WINPR_RESTRICT context,
+ 		if (!context->sox || (error != nullptr))
+ 			return FALSE;
+ 	}
++#endif
++#if defined(WITH_AUDIOTOOLBOX_DSP)
++	if (context->common.format.wFormatTag == WAVE_FORMAT_AAC_MS)
++		return audiotoolbox_aac_dsp_init(&context->common, FramesPerPacket);
+ #endif
+ 	return TRUE;
+ #endif
+diff --git a/libfreerdp/codec/dsp.h b/libfreerdp/codec/dsp.h
+index 4195c3d..acf5ec5 100644
+--- a/libfreerdp/codec/dsp.h
++++ b/libfreerdp/codec/dsp.h
+@@ -43,6 +43,9 @@ typedef struct
+ #if defined(WITH_MEDIACODEC)
+ 	ALIGN64 void* mediacodecAacInstance;
+ #endif
++#if defined(WITH_AUDIOTOOLBOX_DSP)
++	ALIGN64 void* audiotoolboxAacInstance;
++#endif
+ } FREERDP_DSP_COMMON_CONTEXT;
+ 
+ WINPR_ATTR_NODISCARD
+diff --git a/libfreerdp/codec/dsp_audiotoolbox.c b/libfreerdp/codec/dsp_audiotoolbox.c
+new file mode 100644
+index 0000000..0a3dc4e
+--- /dev/null
++++ b/libfreerdp/codec/dsp_audiotoolbox.c
+@@ -0,0 +1,788 @@
++/**
++ * FreeRDP: A Remote Desktop Protocol Implementation
++ * Digital Sound Processing - Apple AudioToolbox AAC backend
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#include <freerdp/config.h>
++
++#include "dsp_audiotoolbox.h"
++
++#include <winpr/assert.h>
++#include <winpr/cast.h>
++#include <freerdp/log.h>
++
++#include <AudioToolbox/AudioToolbox.h>
++
++#define TAG FREERDP_TAG("dsp.audiotoolbox")
++
++/* AAC-LC: 1024 frames per access unit. */
++#define AT_AAC_FRAMES 1024u
++/* Returned by the input callbacks when the data handed in so far is used up. */
++#define AT_NO_MORE_DATA ((OSStatus)0x6e6d6421) /* 'nmd!' */
++#define AT_AAC_OBJECT_LC 2
++
++typedef struct
++{
++	AudioConverterRef converter;
++	BOOL encoder;
++	UINT32 rate; /* of the AAC stream */
++	UINT16 channels;
++
++	/* decoder: the access unit handed to the converter */
++	const BYTE* packet;
++	UInt32 packetSize;
++	AudioStreamPacketDescription packetDesc;
++	BOOL adtsMismatchLogged;
++	UINT64 badUnits;
++
++	/* encoder */
++	UINT32 pcmRate; /* input rate the converter was created for */
++	UINT32 bitrate;
++	UInt32 maxPacketSize;
++	BYTE* packetBuffer;
++	wStream* pcm;     /* PCM not yet handed to the converter */
++	size_t pcmOffset; /* bytes of pcm already handed to the converter */
++} AUDIOTOOLBOX_AAC;
++
++static void at_log_status(DWORD level, OSStatus status, const char* what, const char* file,
++                          const char* fkt, size_t line)
++{
++	wLog* log = WLog_Get(TAG);
++	if (!WLog_IsLevelActive(log, level))
++		return;
++
++	/* Most AudioToolbox errors are four character codes */
++	const UINT32 u = (UINT32)status;
++	char fourcc[5] = { 0 };
++	for (size_t x = 0; x < 4; x++)
++	{
++		const char c = (char)((u >> (24 - 8 * x)) & 0xFF);
++		fourcc[x] = ((c >= 0x20) && (c < 0x7F)) ? c : '.';
++	}
++	WLog_PrintTextMessage(log, level, line, file, fkt, "%s failed: %" PRId32 " '%s'", what,
++	                      (INT32)status, fourcc);
++}
++
++#define at_log(level, status, what) \
++	at_log_status((level), (status), (what), __FILE__, __func__, __LINE__)
++
++WINPR_ATTR_NODISCARD
++static int aac_sample_rate_index(UINT32 rate)
++{
++	static const UINT32 rates[] = { 96000, 88200, 64000, 48000, 44100, 32000, 24000,
++		                            22050, 16000, 12000, 11025, 8000,  7350 };
++	for (size_t i = 0; i < ARRAYSIZE(rates); i++)
++	{
++		if (rates[i] == rate)
++			return WINPR_ASSERTING_INT_CAST(int, i);
++	}
++	return -1;
++}
++
++WINPR_ATTR_NODISCARD
++static UINT32 aac_sample_rate(int index)
++{
++	static const UINT32 rates[] = { 96000, 88200, 64000, 48000, 44100, 32000, 24000,
++		                            22050, 16000, 12000, 11025, 8000,  7350 };
++	if ((index < 0) || ((size_t)index >= ARRAYSIZE(rates)))
++		return 0;
++	return rates[index];
++}
++
++typedef struct
++{
++	int objectType;
++	UINT32 rate;
++	int channelConfig;
++} AAC_ASC_INFO;
++
++/* Parses the first fields of an AudioSpecificConfig (ISO/IEC 14496-3 1.6.2.1). */
++WINPR_ATTR_NODISCARD
++static BOOL aac_asc_parse(const BYTE* data, size_t size, AAC_ASC_INFO* info)
++{
++	WINPR_ASSERT(info);
++
++	if (!data || (size < 2))
++		return FALSE;
++
++	info->objectType = (data[0] >> 3) & 0x1F;
++	if ((info->objectType == 0) || (info->objectType == 31))
++		return FALSE; /* escape to an extended object type: not AAC-LC anyway */
++
++	const int sfIndex = ((data[0] & 0x07) << 1) | ((data[1] >> 7) & 0x01);
++	if (sfIndex == 15)
++	{
++		/* explicit 24 bit sampling frequency */
++		if (size < 5)
++			return FALSE;
++		info->rate = ((UINT32)(data[1] & 0x7F) << 17) | ((UINT32)data[2] << 9) |
++		             ((UINT32)data[3] << 1) | ((UINT32)(data[4] >> 7) & 0x01);
++		info->channelConfig = (data[4] >> 3) & 0x0F;
++	}
++	else
++	{
++		info->rate = aac_sample_rate(sfIndex);
++		if (info->rate == 0)
++			return FALSE;
++		info->channelConfig = (data[1] >> 3) & 0x0F;
++	}
++	return TRUE;
++}
++
++WINPR_ATTR_NODISCARD
++static BOOL aac_build_asc(UINT32 rate, UINT16 channels, BYTE asc[2])
++{
++	WINPR_ASSERT(asc);
++
++	const int sfIndex = aac_sample_rate_index(rate);
++	if ((sfIndex < 0) || (channels < 1) || (channels > 2))
++		return FALSE;
++
++	asc[0] = WINPR_ASSERTING_INT_CAST(BYTE, (AT_AAC_OBJECT_LC << 3) | ((sfIndex >> 1) & 0x07));
++	asc[1] = WINPR_ASSERTING_INT_CAST(BYTE, ((sfIndex & 0x01) << 7) | ((channels & 0x0F) << 3));
++	return TRUE;
++}
++
++/* The format extra bytes may hold a bare AudioSpecificConfig or a HEAACWAVEINFO header
++ * (wPayloadType, wAudioProfileLevelIndication, wStructType, wReserved1, dwReserved2) in front
++ * of one (same rule as dsp_mediacodec.c). */
++WINPR_ATTR_NODISCARD
++static BOOL aac_format_asc(const AUDIO_FORMAT* format, const BYTE** pasc, size_t* psize)
++{
++	WINPR_ASSERT(format);
++	WINPR_ASSERT(pasc);
++	WINPR_ASSERT(psize);
++
++	const size_t heaacInfoSize = 12;
++	AAC_ASC_INFO info = { 0 };
++
++	if (!format->data || (format->cbSize < 2))
++		return FALSE;
++
++	if ((format->cbSize >= heaacInfoSize + 2) &&
++	    aac_asc_parse(&format->data[heaacInfoSize], format->cbSize - heaacInfoSize, &info))
++	{
++		*pasc = &format->data[heaacInfoSize];
++		*psize = format->cbSize - heaacInfoSize;
++		return TRUE;
++	}
++
++	if ((format->cbSize < heaacInfoSize) && aac_asc_parse(format->data, format->cbSize, &info))
++	{
++		*pasc = format->data;
++		*psize = format->cbSize;
++		return TRUE;
++	}
++
++	return FALSE;
++}
++
++/* Only AAC-LC with a sample rate and channel count that match the format: the caller opens its
++ * device with the format, there is no resampler behind the decoder, and HE-AAC (SBR) would
++ * decode at twice the rate. */
++WINPR_ATTR_NODISCARD
++static BOOL aac_format_usable(const AUDIO_FORMAT* format, BOOL encode)
++{
++	WINPR_ASSERT(format);
++
++	if (format->wFormatTag != WAVE_FORMAT_AAC_MS)
++		return FALSE;
++	if ((format->nChannels < 1) || (format->nChannels > 2))
++		return FALSE;
++	if (aac_sample_rate_index(format->nSamplesPerSec) < 0)
++		return FALSE;
++	/* Apple's AAC encoder takes 8 kHz to 48 kHz */
++	if (encode && ((format->nSamplesPerSec < 8000) || (format->nSamplesPerSec > 48000)))
++		return FALSE;
++
++	if (!encode && format->data && (format->cbSize > 0))
++	{
++		const BYTE* asc = nullptr;
++		size_t ascSize = 0;
++		AAC_ASC_INFO info = { 0 };
++
++		if (!aac_format_asc(format, &asc, &ascSize) || !aac_asc_parse(asc, ascSize, &info))
++			return FALSE;
++		if ((info.objectType != AT_AAC_OBJECT_LC) || (info.rate != format->nSamplesPerSec) ||
++		    (info.channelConfig != format->nChannels))
++			return FALSE;
++	}
++	return TRUE;
++}
++
++static void at_pcm_description(AudioStreamBasicDescription* desc, UINT32 rate, UINT16 channels)
++{
++	WINPR_ASSERT(desc);
++	memset(desc, 0, sizeof(*desc));
++	desc->mSampleRate = rate;
++	desc->mFormatID = kAudioFormatLinearPCM;
++	desc->mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked;
++	desc->mBitsPerChannel = 16;
++	desc->mChannelsPerFrame = channels;
++	desc->mBytesPerFrame = 2u * channels;
++	desc->mFramesPerPacket = 1;
++	desc->mBytesPerPacket = desc->mBytesPerFrame;
++}
++
++static void at_aac_description(AudioStreamBasicDescription* desc, UINT32 rate, UINT16 channels)
++{
++	WINPR_ASSERT(desc);
++	memset(desc, 0, sizeof(*desc));
++	desc->mSampleRate = rate;
++	desc->mFormatID = kAudioFormatMPEG4AAC;
++	desc->mFormatFlags = kMPEG4Object_AAC_LC;
++	desc->mChannelsPerFrame = channels;
++	desc->mFramesPerPacket = AT_AAC_FRAMES;
++}
++
++/* The decoder's magic cookie is an MPEG-4 ES_Descriptor (the payload of an 'esds' box) around
++ * the AudioSpecificConfig, as AudioFile hands it out for .m4a files. */
++WINPR_ATTR_NODISCARD
++static size_t at_build_esds(const BYTE* asc, size_t ascSize, BYTE* esds, size_t esdsSize)
++{
++	WINPR_ASSERT(asc);
++	WINPR_ASSERT(esds);
++
++	if (ascSize > 64)
++		return 0;
++
++	const size_t decSpecific = 2 + ascSize;
++	const size_t decConfig = 2 + 13 + decSpecific;
++	const size_t slConfig = 3;
++	const size_t es = 2 + 3 + decConfig + slConfig;
++	if (es > esdsSize)
++		return 0;
++
++	size_t pos = 0;
++	esds[pos++] = 0x03; /* ES_DescrTag */
++	esds[pos++] = (BYTE)(es - 2);
++	esds[pos++] = 0x00; /* ES_ID */
++	esds[pos++] = 0x00;
++	esds[pos++] = 0x00; /* flags */
++	esds[pos++] = 0x04; /* DecoderConfigDescrTag */
++	esds[pos++] = (BYTE)(decConfig - 2);
++	esds[pos++] = 0x40;        /* objectTypeIndication: MPEG-4 audio */
++	esds[pos++] = 0x15;        /* streamType audio, upStream 0, reserved 1 */
++	memset(&esds[pos], 0, 11); /* bufferSizeDB, maxBitrate, avgBitrate */
++	pos += 11;
++	esds[pos++] = 0x05; /* DecSpecificInfoTag */
++	esds[pos++] = (BYTE)ascSize;
++	memcpy(&esds[pos], asc, ascSize);
++	pos += ascSize;
++	esds[pos++] = 0x06; /* SLConfigDescrTag */
++	esds[pos++] = 0x01;
++	esds[pos++] = 0x02;
++	return pos;
++}
++
++static void at_free(AUDIOTOOLBOX_AAC* at)
++{
++	if (!at)
++		return;
++	if (at->converter)
++	{
++		const OSStatus st = AudioConverterDispose(at->converter);
++		if (st != noErr)
++			at_log(WLOG_WARN, st, "AudioConverterDispose");
++	}
++	free(at->packetBuffer);
++	Stream_Free(at->pcm, TRUE);
++	free(at);
++}
++
++WINPR_ATTR_NODISCARD
++static BOOL at_decoder_create(AUDIOTOOLBOX_AAC* at, const AUDIO_FORMAT* format)
++{
++	WINPR_ASSERT(at);
++	WINPR_ASSERT(format);
++
++	AudioStreamBasicDescription src = { 0 };
++	AudioStreamBasicDescription dst = { 0 };
++	at_aac_description(&src, at->rate, at->channels);
++	at_pcm_description(&dst, at->rate, at->channels);
++
++	OSStatus st = AudioConverterNew(&src, &dst, &at->converter);
++	if (st != noErr)
++	{
++		at_log(WLOG_ERROR, st, "AudioConverterNew(AAC decoder)");
++		at->converter = nullptr;
++		return FALSE;
++	}
++
++	const BYTE* asc = nullptr;
++	size_t ascSize = 0;
++	BYTE built[2] = { 0 };
++	if (!aac_format_asc(format, &asc, &ascSize))
++	{
++		if (!aac_build_asc(at->rate, at->channels, built))
++			return FALSE;
++		asc = built;
++		ascSize = sizeof(built);
++	}
++
++	BYTE esds[128] = { 0 };
++	const size_t esdsSize = at_build_esds(asc, ascSize, esds, sizeof(esds));
++	if (esdsSize == 0)
++		return FALSE;
++
++	st = AudioConverterSetProperty(at->converter, kAudioConverterDecompressionMagicCookie,
++	                               (UInt32)esdsSize, esds);
++	if (st != noErr)
++	{
++		/* AAC-LC decodes from the stream description alone */
++		at_log(WLOG_DEBUG, st,
++		       "AudioConverterSetProperty(kAudioConverterDecompressionMagicCookie)");
++	}
++	return TRUE;
++}
++
++WINPR_ATTR_NODISCARD
++static UInt32 at_pick_bitrate(AudioConverterRef converter, UInt32 wanted)
++{
++	UInt32 size = 0;
++	OSStatus st = AudioConverterGetPropertyInfo(converter, kAudioConverterApplicableEncodeBitRates,
++	                                            &size, nullptr);
++	if ((st != noErr) || (size < sizeof(AudioValueRange)))
++		return wanted;
++
++	AudioValueRange* ranges = calloc(1, size);
++	if (!ranges)
++		return wanted;
++
++	st = AudioConverterGetProperty(converter, kAudioConverterApplicableEncodeBitRates, &size,
++	                               ranges);
++	UInt32 best = wanted;
++	if (st == noErr)
++	{
++		const size_t count = size / sizeof(AudioValueRange);
++		double lowest = 0.0;
++		double chosen = 0.0;
++		for (size_t x = 0; x < count; x++)
++		{
++			const double v = ranges[x].mMinimum;
++			if ((lowest == 0.0) || (v < lowest))
++				lowest = v;
++			if ((v <= wanted) && (v > chosen))
++				chosen = v;
++		}
++		if (chosen == 0.0)
++			chosen = lowest;
++		if (chosen > 0.0)
++			best = (UInt32)chosen;
++	}
++	free(ranges);
++	return best;
++}
++
++WINPR_ATTR_NODISCARD
++static BOOL at_encoder_create(AUDIOTOOLBOX_AAC* at, UINT32 pcmRate)
++{
++	WINPR_ASSERT(at);
++
++	if (at->converter)
++	{
++		const OSStatus st = AudioConverterDispose(at->converter);
++		if (st != noErr)
++			at_log(WLOG_WARN, st, "AudioConverterDispose");
++		at->converter = nullptr;
++	}
++
++	AudioStreamBasicDescription src = { 0 };
++	AudioStreamBasicDescription dst = { 0 };
++	at_pcm_description(&src, pcmRate, at->channels);
++	at_aac_description(&dst, at->rate, at->channels);
++
++	OSStatus st = AudioConverterNew(&src, &dst, &at->converter);
++	if (st != noErr)
++	{
++		at_log(WLOG_ERROR, st, "AudioConverterNew(AAC encoder)");
++		at->converter = nullptr;
++		return FALSE;
++	}
++	at->pcmRate = pcmRate;
++	/* PCM still pending was captured at the previous rate */
++	if (at->pcm)
++		Stream_ResetPosition(at->pcm);
++	at->pcmOffset = 0;
++
++	UInt32 bitrate = at_pick_bitrate(at->converter, at->bitrate);
++	st = AudioConverterSetProperty(at->converter, kAudioConverterEncodeBitRate, sizeof(bitrate),
++	                               &bitrate);
++	if (st != noErr)
++		at_log(WLOG_WARN, st, "AudioConverterSetProperty(kAudioConverterEncodeBitRate)");
++
++	UInt32 size = sizeof(at->maxPacketSize);
++	st = AudioConverterGetProperty(at->converter, kAudioConverterPropertyMaximumOutputPacketSize,
++	                               &size, &at->maxPacketSize);
++	if ((st != noErr) || (at->maxPacketSize == 0))
++		at->maxPacketSize = 6144u * at->channels / 8u; /* AAC: at most 6144 bits per channel */
++
++	free(at->packetBuffer);
++	at->packetBuffer = calloc(1, at->maxPacketSize);
++	if (!at->packetBuffer)
++		return FALSE;
++
++	AudioConverterPrimeInfo prime = { 0 };
++	size = sizeof(prime);
++	st = AudioConverterGetProperty(at->converter, kAudioConverterPrimeInfo, &size, &prime);
++	if (st != noErr)
++		prime.leadingFrames = 0;
++
++	WLog_DBG(TAG,
++	         "AAC encoder %" PRIu32 " Hz PCM -> %" PRIu32 " Hz, %" PRIu16 " ch, %" PRIu32
++	         " bit/s (asked %" PRIu32 "), priming %" PRIu32 " frames",
++	         pcmRate, at->rate, at->channels, (UINT32)bitrate, at->bitrate,
++	         (UINT32)prime.leadingFrames);
++	return TRUE;
++}
++
++BOOL audiotoolbox_aac_dsp_init(FREERDP_DSP_COMMON_CONTEXT* context, size_t frames_per_packet)
++{
++	WINPR_ASSERT(context);
++	WINPR_UNUSED(frames_per_packet);
++
++	audiotoolbox_aac_dsp_uninit(context);
++
++	if (!aac_format_usable(&context->format, context->encoder))
++	{
++		WLog_ERR(TAG, "unusable AAC format %" PRIu32 " Hz, %" PRIu16 " ch",
++		         context->format.nSamplesPerSec, context->format.nChannels);
++		return FALSE;
++	}
++
++	AUDIOTOOLBOX_AAC* at = calloc(1, sizeof(AUDIOTOOLBOX_AAC));
++	if (!at)
++		return FALSE;
++
++	at->encoder = context->encoder;
++	at->rate = context->format.nSamplesPerSec;
++	at->channels = context->format.nChannels;
++
++	if (at->encoder)
++	{
++		/* nAvgBytesPerSec is the bit rate the peer asked for (Windows: 12000..24000 bytes/s);
++		 * a PCM-sized value just means "best" and is clamped to what the encoder takes. */
++		const UINT64 bps = 8ull * context->format.nAvgBytesPerSec;
++		at->bitrate = (bps > 0) && (bps <= UINT32_MAX) ? (UINT32)bps : 128000u;
++		at->pcm = Stream_New(nullptr, 4096);
++		if (!at->pcm || !at_encoder_create(at, at->rate))
++		{
++			at_free(at);
++			return FALSE;
++		}
++	}
++	else if (!at_decoder_create(at, &context->format))
++	{
++		at_free(at);
++		return FALSE;
++	}
++
++	context->audiotoolboxAacInstance = at;
++	WLog_DBG(TAG, "AudioToolbox AAC %scoder: %" PRIu32 " Hz, %" PRIu16 " ch",
++	         at->encoder ? "en" : "de", at->rate, at->channels);
++	return TRUE;
++}
++
++void audiotoolbox_aac_dsp_uninit(FREERDP_DSP_COMMON_CONTEXT* context)
++{
++	if (!context)
++		return;
++
++	at_free((AUDIOTOOLBOX_AAC*)context->audiotoolboxAacInstance);
++	context->audiotoolboxAacInstance = nullptr;
++}
++
++static OSStatus at_decode_input(AudioConverterRef converter, UInt32* ioNumberDataPackets,
++                                AudioBufferList* ioData,
++                                AudioStreamPacketDescription** outDataPacketDescription,
++                                void* inUserData)
++{
++	WINPR_UNUSED(converter);
++	AUDIOTOOLBOX_AAC* at = inUserData;
++	WINPR_ASSERT(at);
++	WINPR_ASSERT(ioNumberDataPackets);
++	WINPR_ASSERT(ioData);
++
++	if (!at->packet)
++	{
++		*ioNumberDataPackets = 0;
++		return AT_NO_MORE_DATA;
++	}
++
++	ioData->mNumberBuffers = 1;
++	ioData->mBuffers[0].mNumberChannels = at->channels;
++	ioData->mBuffers[0].mDataByteSize = at->packetSize;
++	ioData->mBuffers[0].mData = (void*)at->packet;
++
++	at->packetDesc.mStartOffset = 0;
++	at->packetDesc.mVariableFramesInPacket = 0;
++	at->packetDesc.mDataByteSize = at->packetSize;
++	if (outDataPacketDescription)
++		*outDataPacketDescription = &at->packetDesc;
++
++	*ioNumberDataPackets = 1;
++	at->packet = nullptr;
++	return noErr;
++}
++
++WINPR_ATTR_NODISCARD
++static BOOL at_decode_packet(AUDIOTOOLBOX_AAC* at, const BYTE* data, size_t size, wStream* out)
++{
++	WINPR_ASSERT(at);
++	WINPR_ASSERT(data);
++	WINPR_ASSERT(out);
++
++	if ((size == 0) || (size > UINT32_MAX))
++		return FALSE;
++
++	const size_t frameBytes = 2ull * at->channels;
++	size_t total = 0;
++	OSStatus st = noErr;
++	at->packet = data;
++	at->packetSize = (UInt32)size;
++
++	for (;;)
++	{
++		/* One access unit decodes to 1024 frames; ask for more so that one call drains it. */
++		UInt32 frames = 2u * AT_AAC_FRAMES;
++		if (!Stream_EnsureRemainingCapacity(out, frames * frameBytes))
++		{
++			at->packet = nullptr;
++			return FALSE;
++		}
++
++		AudioBufferList list = { 0 };
++		list.mNumberBuffers = 1;
++		list.mBuffers[0].mNumberChannels = at->channels;
++		list.mBuffers[0].mDataByteSize = (UInt32)(frames * frameBytes);
++		list.mBuffers[0].mData = Stream_Pointer(out);
++
++		st = AudioConverterFillComplexBuffer(at->converter, at_decode_input, at, &frames, &list,
++		                                     nullptr);
++		Stream_Seek(out, 1ull * frames * frameBytes);
++		total += frames;
++
++		if ((st != noErr) || (frames == 0))
++			break;
++	}
++	at->packet = nullptr;
++
++	if ((total > 0) && ((st == noErr) || (st == AT_NO_MORE_DATA)))
++		return TRUE;
++
++	/* A damaged unit (AudioToolbox rejects it, or decodes it to nothing): start over clean with
++	 * the next one and play the unit's length of silence instead, so the playback clock and the
++	 * server's pacing stay where they were. */
++	at->badUnits++;
++	if (st != AT_NO_MORE_DATA)
++		at_log((at->badUnits == 1) ? WLOG_WARN : WLOG_DEBUG, st,
++		       "AudioConverterFillComplexBuffer(decode)");
++	else
++		WLog_Print(WLog_Get(TAG), (at->badUnits == 1) ? WLOG_WARN : WLOG_DEBUG,
++		           "AAC unit of %" PRIuz " bytes did not decode (%" PRIu64 " so far)", size,
++		           at->badUnits);
++
++	const OSStatus rst = AudioConverterReset(at->converter);
++	if (rst != noErr)
++		at_log(WLOG_WARN, rst, "AudioConverterReset");
++
++	if (total < AT_AAC_FRAMES)
++	{
++		const size_t missing = (AT_AAC_FRAMES - total) * frameBytes;
++		if (!Stream_EnsureRemainingCapacity(out, missing))
++			return FALSE;
++		Stream_Zero(out, missing);
++	}
++	return TRUE;
++}
++
++/* ADTS (ISO/IEC 13818-7 6.2): 0xFFF syncword. A raw AAC-LC access unit can not start with it
++ * (the first three bits would be ID_END, an empty unit). */
++WINPR_ATTR_NODISCARD
++static BOOL at_is_adts(const BYTE* data, size_t size)
++{
++	return (size >= 7) && (data[0] == 0xFF) && ((data[1] & 0xF6) == 0xF0);
++}
++
++WINPR_ATTR_NODISCARD
++static BOOL at_decode_adts(AUDIOTOOLBOX_AAC* at, const BYTE* data, size_t size, wStream* out)
++{
++	size_t offset = 0;
++	while (offset < size)
++	{
++		const BYTE* h = &data[offset];
++		const size_t left = size - offset;
++		if (!at_is_adts(h, left))
++			return FALSE;
++
++		const size_t headerSize = (h[1] & 0x01) ? 7 : 9; /* protection_absent */
++		const size_t frameSize =
++		    ((size_t)(h[3] & 0x03) << 11) | ((size_t)h[4] << 3) | ((size_t)h[5] >> 5);
++		const unsigned blocks = (h[6] & 0x03) + 1u;
++		if ((frameSize <= headerSize) || (frameSize > left) || (blocks != 1))
++			return FALSE;
++
++		const UINT32 rate = aac_sample_rate((h[2] >> 2) & 0x0F);
++		const UINT16 channels = (UINT16)(((h[2] & 0x01) << 2) | ((h[3] >> 6) & 0x03));
++		if (!at->adtsMismatchLogged && ((rate != at->rate) || (channels != at->channels)))
++		{
++			at->adtsMismatchLogged = TRUE;
++			WLog_WARN(TAG,
++			          "ADTS stream is %" PRIu32 " Hz/%" PRIu16 " ch, the format %" PRIu32
++			          " Hz/%" PRIu16 " ch",
++			          rate, channels, at->rate, at->channels);
++		}
++
++		if (!at_decode_packet(at, &h[headerSize], frameSize - headerSize, out))
++			return FALSE;
++		offset += frameSize;
++	}
++	return TRUE;
++}
++
++BOOL audiotoolbox_aac_dsp_decode(FREERDP_DSP_COMMON_CONTEXT* context, const AUDIO_FORMAT* srcFormat,
++                                 const BYTE* data, size_t length, wStream* out)
++{
++	WINPR_ASSERT(context);
++	WINPR_ASSERT(srcFormat);
++
++	if (srcFormat->wFormatTag != WAVE_FORMAT_AAC_MS)
++	{
++		WLog_WARN(TAG, "expected AAC input, got %s",
++		          audio_format_get_tag_string(srcFormat->wFormatTag));
++		return FALSE;
++	}
++
++	AUDIOTOOLBOX_AAC* at = context->audiotoolboxAacInstance;
++	if (!at || at->encoder || !at->converter || !data || (length == 0) || !out)
++		return FALSE;
++
++	if (at_is_adts(data, length))
++		return at_decode_adts(at, data, length, out);
++	return at_decode_packet(at, data, length, out);
++}
++
++static OSStatus at_encode_input(AudioConverterRef converter, UInt32* ioNumberDataPackets,
++                                AudioBufferList* ioData,
++                                AudioStreamPacketDescription** outDataPacketDescription,
++                                void* inUserData)
++{
++	WINPR_UNUSED(converter);
++	WINPR_UNUSED(outDataPacketDescription);
++	AUDIOTOOLBOX_AAC* at = inUserData;
++	WINPR_ASSERT(at);
++	WINPR_ASSERT(ioNumberDataPackets);
++	WINPR_ASSERT(ioData);
++
++	const size_t frameBytes = 2ull * at->channels;
++	const size_t available = (Stream_GetPosition(at->pcm) - at->pcmOffset) / frameBytes;
++	/* Hand out no more than asked for: whatever is handed out is consumed in this call, so
++	 * nothing in at->pcm is referenced after AudioConverterFillComplexBuffer returns. */
++	const size_t frames = MIN(available, *ioNumberDataPackets);
++	if (frames == 0)
++	{
++		*ioNumberDataPackets = 0;
++		return AT_NO_MORE_DATA;
++	}
++
++	ioData->mNumberBuffers = 1;
++	ioData->mBuffers[0].mNumberChannels = at->channels;
++	ioData->mBuffers[0].mDataByteSize = (UInt32)(frames * frameBytes);
++	ioData->mBuffers[0].mData = Stream_Buffer(at->pcm) + at->pcmOffset;
++	at->pcmOffset += frames * frameBytes;
++	*ioNumberDataPackets = (UInt32)frames;
++	return noErr;
++}
++
++BOOL audiotoolbox_aac_dsp_encode(FREERDP_DSP_COMMON_CONTEXT* context, const AUDIO_FORMAT* srcFormat,
++                                 const BYTE* data, size_t length, wStream* out)
++{
++	WINPR_ASSERT(context);
++	WINPR_ASSERT(srcFormat);
++
++	AUDIOTOOLBOX_AAC* at = context->audiotoolboxAacInstance;
++	if (!at || !at->encoder || !data || !out)
++		return FALSE;
++
++	if ((srcFormat->wFormatTag != WAVE_FORMAT_PCM) || (srcFormat->wBitsPerSample != 16) ||
++	    (srcFormat->nChannels != at->channels) || (srcFormat->nSamplesPerSec == 0))
++	{
++		WLog_WARN(TAG,
++		          "expected 16 bit PCM with %" PRIu16 " channels, got %s %" PRIu16 " bit %" PRIu16
++		          " ch",
++		          at->channels, audio_format_get_tag_string(srcFormat->wFormatTag),
++		          srcFormat->wBitsPerSample, srcFormat->nChannels);
++		return FALSE;
++	}
++
++	const size_t frameBytes = 2ull * at->channels;
++	if ((length % frameBytes) != 0)
++		return FALSE;
++
++	/* AudioToolbox converts the sample rate; a new capture rate needs a new converter */
++	if ((srcFormat->nSamplesPerSec != at->pcmRate) &&
++	    !at_encoder_create(at, srcFormat->nSamplesPerSec))
++		return FALSE;
++
++	if (!Stream_EnsureRemainingCapacity(at->pcm, length))
++		return FALSE;
++	Stream_Write(at->pcm, data, length);
++
++	for (;;)
++	{
++		UInt32 packets = 1;
++		AudioStreamPacketDescription desc = { 0 };
++		AudioBufferList list = { 0 };
++		list.mNumberBuffers = 1;
++		list.mBuffers[0].mNumberChannels = at->channels;
++		list.mBuffers[0].mDataByteSize = at->maxPacketSize;
++		list.mBuffers[0].mData = at->packetBuffer;
++
++		const OSStatus st = AudioConverterFillComplexBuffer(at->converter, at_encode_input, at,
++		                                                    &packets, &list, &desc);
++		if ((st != noErr) && (st != AT_NO_MORE_DATA))
++		{
++			at_log(WLOG_WARN, st, "AudioConverterFillComplexBuffer(encode)");
++			Stream_ResetPosition(at->pcm);
++			at->pcmOffset = 0;
++			return FALSE;
++		}
++
++		if (packets > 0)
++		{
++			const UInt32 bytes =
++			    desc.mDataByteSize ? desc.mDataByteSize : list.mBuffers[0].mDataByteSize;
++			if (!Stream_EnsureRemainingCapacity(out, bytes))
++				return FALSE;
++			Stream_Write(out, at->packetBuffer, bytes);
++		}
++
++		if ((st == AT_NO_MORE_DATA) || (packets == 0))
++			break;
++	}
++
++	/* keep what the converter did not take yet at the start of the buffer */
++	const size_t pending = Stream_GetPosition(at->pcm) - at->pcmOffset;
++	if (pending > 0)
++		memmove(Stream_Buffer(at->pcm), Stream_Buffer(at->pcm) + at->pcmOffset, pending);
++	at->pcmOffset = 0;
++	return Stream_SetPosition(at->pcm, pending);
++}
++
++BOOL audiotoolbox_aac_dsp_supports_format(const AUDIO_FORMAT* format, BOOL encode)
++{
++	WINPR_ASSERT(format);
++	return aac_format_usable(format, encode);
++}
+diff --git a/libfreerdp/codec/dsp_audiotoolbox.h b/libfreerdp/codec/dsp_audiotoolbox.h
+new file mode 100644
+index 0000000..7474452
+--- /dev/null
++++ b/libfreerdp/codec/dsp_audiotoolbox.h
+@@ -0,0 +1,48 @@
++/**
++ * FreeRDP: A Remote Desktop Protocol Implementation
++ * Digital Sound Processing - Apple AudioToolbox AAC backend
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#ifndef FREERDP_LIB_CODEC_DSP_AUDIOTOOLBOX_H
++#define FREERDP_LIB_CODEC_DSP_AUDIOTOOLBOX_H
++
++#include <freerdp/config.h>
++
++#include <freerdp/codec/audio.h>
++#include <winpr/stream.h>
++
++#include "dsp.h"
++
++WINPR_ATTR_NODISCARD FREERDP_LOCAL BOOL
++audiotoolbox_aac_dsp_init(FREERDP_DSP_COMMON_CONTEXT* context, size_t frames_per_packet);
++
++FREERDP_LOCAL void audiotoolbox_aac_dsp_uninit(FREERDP_DSP_COMMON_CONTEXT* context);
++
++/** srcFormat: 16 bit PCM with the channel count of the context; any sample rate (AudioToolbox
++ *  converts it). Appends zero or more raw AAC access units to out. */
++WINPR_ATTR_NODISCARD FREERDP_LOCAL BOOL
++audiotoolbox_aac_dsp_encode(FREERDP_DSP_COMMON_CONTEXT* context, const AUDIO_FORMAT* srcFormat,
++                            const BYTE* data, size_t length, wStream* out);
++
++/** data: one raw AAC access unit, or one or more ADTS frames. Appends 16 bit interleaved PCM at
++ *  the rate and channel count of the context format. */
++WINPR_ATTR_NODISCARD FREERDP_LOCAL BOOL
++audiotoolbox_aac_dsp_decode(FREERDP_DSP_COMMON_CONTEXT* context, const AUDIO_FORMAT* srcFormat,
++                            const BYTE* data, size_t length, wStream* out);
++
++WINPR_ATTR_NODISCARD FREERDP_LOCAL BOOL
++audiotoolbox_aac_dsp_supports_format(const AUDIO_FORMAT* format, BOOL encode);
++
++#endif /* FREERDP_LIB_CODEC_DSP_AUDIOTOOLBOX_H */
