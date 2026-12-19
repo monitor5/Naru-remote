@@ -138,3 +138,6 @@ Tools/harness/**/.build*/
 Tools/harness/**/logs/
 Tools/harness/**/out/
 Tools/harness/**/*.log
+
+# agent worktrees
+.claude/worktrees/
