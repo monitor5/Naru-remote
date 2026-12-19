@@ -14,7 +14,8 @@ Measured 2026-12-19 on an Apple M1 Max (10 cores, built-in 120 Hz display), on l
 | Quick check, one build | `scripts/bench/quick-baseline.sh [label]` (9 rows, 1 run each, ports 35110/35111) | ≈ 2.5 min |
 | Input → socket write (9a) | `scripts/bench/baseline/inlat.sh OUT before=PROBE_A after=PROBE_B` | 3.2 min |
 | Multi-monitor engine memory (8) | `scripts/bench/baseline/multimon.sh OUT before=… after=…` | 2.5 min |
-| Window render / present stages (8, 9b) | `scripts/bench/baseline/render.sh OUT before=HARNESS_A after=HARNESS_B` (needs an unlocked screen; small dim window) | ≈ 8 min (est.) |
+| Window render / present stages (8, 9b) | `scripts/bench/baseline/render_stages.sh OUT [HARNESS]` then `python3 scripts/bench/baseline/render_stages.py OUT` (needs an unlocked screen; 480×300 pt window, alpha 0.2) | 5.5 min for 3 reps |
+| Before/after render summary | `scripts/bench/baseline/render.sh OUT before=HARNESS_A after=HARNESS_B` (p50 per stage only) | ≈ 8 min (est.) |
 
 Making the before build: `git worktree add $W 3fa452b && ln -s $PWD/Frameworks $PWD/vendor $W/`, then copy `Tools/naru-probe/main.swift` to `$W/Sources/naru-probe/main.swift` and run `swift build --product naru-probe` in `$W` (≈ 10 s; the RenderHarness release build takes ≈ 40 s). Remove the worktree afterwards.
 
@@ -100,7 +101,19 @@ Engine side, headless (`multimon.sh`: multi-monitor test bench, progressive, 30 
 
 For comparison, 4K60 AVC420 with one monitor, from the input-latency runs (n = 1 sampled): 3840×2160 at 37 fps. The 5.6 fps for 2 × 4K is a limit of the server encoder, not of the client.
 
-**Not measured in this pass:** window-side 4K and multi-monitor footprint and GPU, with interpolation off and on (`render.sh`). The screen locked partway through, and `render.sh` refuses to run on a locked screen. The multi-window on-screen harness (`Tools/harness/multimon-onscreen`) needs a second display and full-screen steps, which this task does not allow. Run `render.sh` when the screen is unlocked.
+**Window side** (measured 2026-12-19 on the working tree of `36abf9e` + the trace fields of 9b, `render_stages.sh`, one RenderHarness process per run, the session window 480×300 pt on the built-in 120 Hz display). Footprint is `phys_footprint` of the whole process (engine + window) at the end of each measured mode. "Metal allocated" is `MTLDevice.currentAllocatedSize`. n = 3; the median is shown, with [min–max] where they differ.
+
+| remote | content | interp | footprint MB | Metal allocated MB | CPU % | GPU per draw (commit→GPU end p50) ms |
+|---|---|---|---|---|---|---|
+| 1920×1080 | 60 fps bar | off | 98 | 35 | 11.4 [11.1–15.3] | 0.25 |
+| | | auto | 138 [131–139] | 67 [59–67] | 13.3 [13.2–14.5] | 0.31 |
+| | 7 fps small | off | 95 [94–96] | 32 [32–35] | 5.1 | 0.47 |
+| 3840×2160 | 60 fps bar (server delivers ≈ 36–39 fps) | off | 204 [203–206] | 112 [112–115] | 9.3 | 0.31 |
+| | | auto | 352 [345–413] | 244 [242–314] | 13.5 | 0.36 |
+| | 7 fps small | off | 203 | 112 | 4.3 | 0.31 |
+
+- With interpolation on (auto), the interpolator was attached and had allocated its buffers: +40 MB footprint / +32 MB Metal at 1080p, and +148 MB / +132 MB at 4K. It generated **0 frames** on this pattern, however. The bar jumps, so every pair was skipped ("jump", "in-place change"). The memory of an interpolator that is actually generating (VideoToolbox processing sessions running) is therefore **not** in this table. The test server has no motion the interpolator accepts. The synthetic sources of `Tools/harness/interp` do have such motion.
+- Multi-monitor window-side memory is still not measured. `Tools/harness/multimon-onscreen` needs a second display and full-screen steps. This Mac had only the built-in display connected.
 
 ## 9. End-to-end latency, stage by stage
 
@@ -117,13 +130,52 @@ For comparison, 4K60 AVC420 with one monitor, from the input-latency runs (n = 1
 
 The idle case is the slowest: the protocol thread sleeps in its wait and wakes for the input. That makes idle p99 the stage to target if input latency ever matters. The idle tail is noisy, with p99 between 4.9 and 20 ms across runs.
 
-**(b) Frame arrival → glass.** These stages are not measured yet (locked screen, see 8). `render.sh` prints p50 per stage from RenderHarness `PresentTrace`: arrival→draw, `nextDrawable`, encode→commit, commit→GPU end, GPU end→`presentedTime`, and their sum (e2e). Read each stage on its own rather than treating 28 ms as a floor.
+**(b) Frame arrival → glass, stage by stage** (measured 2026-12-19, `render_stages.sh`, n = 3 runs per row, all stages pooled over the runs). The setup:
+- the real session window (RenderHarness), 480×300 pt, alpha 0.2, on the **built-in display at 120 Hz**;
+- the recorded vsync interval was 8.33 ms at p5, p50 and p95, i.e. a steady 120 Hz, no ProMotion rate changes;
+- default settings: late-latch JIT on, interpolation off, AVC420;
+- real frames only, first presentation of each.
 
-One stage cannot be separated without touching `MetalRenderer.swift`. `PresentTrace.arrival` is taken at the end of `upload()`, after the copy into the back slot (`let arrival = CACurrentMediaTime()` before `back.arrival = arrival`). Two things are therefore invisible today:
-- engine frame callback → `upload()` entry;
-- the upload copy itself.
+Every stamp is `CACurrentMediaTime()`:
+- `PresentTrace.uploadStart` and `copyStart` are new (they exist only while `MetalRenderer.traceUploadStages` is on);
+- `arrival` is the publish at the end of `upload()`;
+- the vsync timeline comes from a second `CADisplayLink` on the session view (harness only);
+- "glass" is `presentedTime`.
 
-**Missing hook:** a timestamp at `upload()` entry, e.g. `PresentTrace.uploadStart`, or an `uploadStartHook`. Decode itself is visible as the engine's `dec ms` (≈ 2 ms at 1080p).
+The engine's frame callback calls `upload()` synchronously (`RDPSession.onFrame`), so callback → upload entry is not a separate stage. Decode sits before it: the engine's `dec ms`, ≈ 2 ms at 1080p.
+
+Stages (p50 / p95 / p99 ms, share of the mean total):
+
+| stage | 1080p 60 fps bar (flowing, phase locked) | 1080p 59 fps bar (flowing, phase drifts) | 4K "60" fps bar (≈ 36 fps arrive) | 1080p 7 fps small (sparse) | 4K 7 fps small (sparse) |
+|---|---|---|---|---|---|
+| A upload entry → copy start (locks, in-flight wait) | 0.00 / 0.01 / 0.01 · 0 % | 0.00 / 0.01 / 0.01 · 0 % | 0.00 / 0.01 / 0.01 · 0 % | 0.01 / 0.01 / 0.02 · 0 % | 0.01 / 0.01 / 0.01 · 0 % |
+| B copy → publish | 0.05 / 0.13 / 0.22 · 0 % | 0.06 / 0.15 / 0.22 · 0 % | 0.10 / 0.17 / 0.25 · 1 % | 0.04 / 0.05 / 0.10 · 0 % | 0.02 / 0.05 / 0.06 · 0 % |
+| C publish → `draw()` (main hop; JIT timer wait) | 0.04 / 5.22 / 6.09 · 5 % | 0.04 / 6.70 / 9.21 · 6 % | 0.05 / 6.21 / 8.75 · 5 % | 0.06 / 0.09 / 0.14 · 0 % | 0.05 / 0.09 / 0.11 · 1 % |
+| D `draw()` → commit (nextDrawable, encode) | 0.08 / 0.13 / 0.16 · 0 % | 0.08 / 0.16 / 0.19 · 0 % | 0.11 / 0.13 / 0.15 · 0 % | 0.16 / 0.22 / 0.30 · 1 % | 0.12 / 0.23 / 0.24 · 1 % |
+| E commit → GPU end | 0.26 / 0.78 / 1.48 · 2 % | 0.26 / 0.56 / 0.80 · 2 % | 0.31 / 0.54 / 0.57 · 2 % | 0.49 / 0.58 / 0.64 · 2 % | 0.36 / 0.71 / 0.90 · 2 % |
+| F GPU end → next vsync (wait for the latch) | 3.73 / 7.66 / 7.90 · 17 % | 4.97 / 7.90 / 7.97 · 21 % | 3.28 / 7.72 / 7.92 · 16 % | 4.05 / 7.54 / 7.76 · 19 % | 3.44 / 7.51 / 7.65 · 16 % |
+| **G next vsync → glass** | **16.68 / 16.70 / 16.70 · 76 %** | **16.68 / 16.70 / 25.02 · 71 %** | **16.69 / 16.70 / 25.02 · 76 %** | **16.68 / 16.70 / 25.03 · 78 %** | **16.68 / 25.02 / 25.03 · 80 %** |
+| total (upload entry → glass) | 21.16 / 29.77 / 30.57 | 21.44 / 29.79 / 32.29 | 21.53 / 26.09 / 31.97 | 21.13 / 25.02 / 32.53 | 21.26 / 26.22 / 32.15 |
+| frames / draws on arrival : JIT | 1055 / 743 : 312 | 1385 / 1036 : 349 | 638 / 478 : 160 | 211 / 211 : 0 | 210 / 210 : 0 |
+
+What the split shows:
+- **G is the largest stage everywhere: 71–80 % of the total, p50 = 16.68 ms = exactly 2 refreshes at 120 Hz.** G in refreshes, flowing 1080p60: 2 T in 1022 frames, 1 T in 26, 3 T in 7. Sparse 1080p: 2 T in 185, 3 T in 7.
+- Checked against the vsync timeline by the commit's phase after the previous vsync V:
+  - a commit 1.0–7.5 ms after V is always on glass at V + 3 T, i.e. the next vsync + 2 T;
+  - a commit 0–0.5 ms after V still makes V's latch about half the time (V + 2 T, the "1 T" cases);
+  - a commit in the last ≈ 0.8 ms before the next vsync partly misses it (+1 T, the 3 T / p99 = 25 ms cases).
+- So at 120 Hz the window path is: latch at (about) the next vsync, then a fixed **2 refreshes** to scanout start. It is not 1 refresh as at 60 Hz (present-latency.md §3). Both are ≈ 16.7 ms.
+- One sparse run with an opaque window (alpha 1, 320×200 pt) gave the same result: G = 2 T in 67 of 70 frames, total p50 21.49 ms. The alpha 0.2 of the test window is therefore not the cause.
+- F is the variable part: the phase of the commit against the vsync, mean ≈ T/2 (3.5–4.6 ms), never more than 1 T.
+- The JIT timer adds C at p95/p99 when a latch window is already taken:
+  - publish → timer due p50 3.5 ms (4K: 3.6, 59 fps: 4.5);
+  - the timer fires late by p50 0.03–0.17 ms and p99 0.23–0.78 ms.
+- Upload (A + B) and the GPU (E) together are under 3 % of the total.
+- "Waiting for the next latch" = C (JIT) + F ≈ 21–27 % of the mean. The fixed composite G ≈ 71–80 %.
+- The next change that could move the total therefore has to remove a refresh from G. Candidates: a full-screen / direct-to-display path, or a different layer presentation mode. Tuning upload, encode or GPU work cannot gain more than ≈ 0.6 ms.
+- The harness's own end-to-end figure, `latency_p50` (publish → glass), was 21.0–21.4 ms in these runs.
+
+Raw logs: `build/bench-baseline/render-stages/` (ignored), one `*.jsonl` per run with every presented draw's stamps and the vsync timeline. The opaque check is in `render-stages-opaque/`.
 
 ## Before vs after: verdict
 

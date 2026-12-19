@@ -67,8 +67,20 @@ final class MetalRenderer: @unchecked Sendable {
         var linkTimestamp: CFTimeInterval = 0
         /// This draw was started by a frame arriving, not by the display link.
         var onArrival = false
+        // Upload stages of the frame shown (protocol thread; 0 unless `traceUploadStages`):
+        /// `upload()` was entered (the engine's frame callback calls it synchronously).
+        var uploadStart: CFTimeInterval = 0
+        /// The locks were held and the back buffer was free (after any in-flight wait): the copy
+        /// started. The copy ends at `arrival`.
+        var copyStart: CFTimeInterval = 0
+        /// This draw was a late-latch (JIT) timer draw; `jitDue` is when the timer was due.
+        var jit = false
+        var jitDue: CFTimeInterval = 0
     }
     var presentTrace: (@Sendable (PresentTrace) -> Void)?
+    /// Diagnostics (render harness): stamp `PresentTrace.uploadStart` / `copyStart` in `upload`.
+    /// Off: no clock reads. Set once before the session starts.
+    nonisolated(unsafe) static var traceUploadStages = false
     /// Diagnostics (render harness, main thread): called before commit with the texture a draw
     /// samples, so the harness can encode a readback into `commandBuffer`.
     var drawSourceHook: ((_ texture: MTLTexture, _ seq: UInt64, _ phase: Double?, _ commandBuffer: MTLCommandBuffer) -> Void)?
@@ -149,6 +161,9 @@ final class MetalRenderer: @unchecked Sendable {
         var inFlight = 0
         var dirtyRects: [naru_rect] = []
         var arrival: CFTimeInterval = 0
+        /// Diagnostics (`traceUploadStages`): upload entry / copy start of the frame it holds.
+        var uploadStart: CFTimeInterval = 0
+        var copyStart: CFTimeInterval = 0
         var sequence: UInt64 = 0
         // HDR presentation (hdr.md §3.3): this buffer's copy of the engine's HDR plane
         // (`.rg32Uint`, the region's size), allocated only while some view presents HDR.
@@ -1185,6 +1200,8 @@ final class MetalRenderer: @unchecked Sendable {
     /// (nil, or no HDR view: nothing happens beyond the SDR path).
     func upload(token: UInt64, base: UnsafePointer<UInt8>, stride: Int,
                 rects: UnsafePointer<naru_rect>, count: Int, hdrSession: OpaquePointer? = nil) {
+        let traceStages = Self.traceUploadStages
+        let uploadStart = traceStages ? CACurrentMediaTime() : 0
         pthread_mutex_lock(mutex)
         guard token != 0, token == generation, let target = pending ?? desktop else {
             pthread_mutex_unlock(mutex)
@@ -1276,6 +1293,7 @@ final class MetalRenderer: @unchecked Sendable {
         // back buffer stays ours until it is published below).
         if target.regions.contains(where: { $0.slots[backIndex].inFlight > 0 }) { uploadInFlightWrites += 1 }
         pthread_mutex_unlock(mutex)
+        let copyStart = traceStages ? CACurrentMediaTime() : 0
 
         for (k, region) in target.regions.enumerated() where !refresh[k].isEmpty {
             Self.copy(refresh[k], from: base + region.rect.y * stride + region.rect.x * 4, stride: stride,
@@ -1307,6 +1325,8 @@ final class MetalRenderer: @unchecked Sendable {
             }
             back.dirtyRects = local[k]
             back.arrival = arrival
+            back.uploadStart = uploadStart
+            back.copyStart = copyStart
             back.sequence = sequence
         }
         target.front = backIndex
@@ -1448,7 +1468,8 @@ final class MetalRenderer: @unchecked Sendable {
               refresh: CFTimeInterval = 0, viewID: Int = 0, monitorKey: Int? = nil,
               wholeIfMissing: Bool = true, tap: FrameSignal.Tap? = nil,
               linkTimestamp: CFTimeInterval = 0, onArrival: Bool = false,
-              presented: (@Sendable (_ committed: CFTimeInterval, _ presentedTime: CFTimeInterval) -> Void)? = nil) -> DrawResult {
+              traceJIT: Bool = false, traceJITDue: CFTimeInterval = 0,
+              presented:(@Sendable (_ committed: CFTimeInterval, _ presentedTime: CFTimeInterval) -> Void)? = nil) -> DrawResult {
         let drawStart = presentTrace == nil ? 0 : CACurrentMediaTime()
         var result = DrawResult()
         let size = layer.drawableSize
@@ -1575,6 +1596,12 @@ final class MetalRenderer: @unchecked Sendable {
             base.gotDrawable = gotDrawable
             base.linkTimestamp = linkTimestamp
             base.onArrival = onArrival
+            base.jit = traceJIT
+            base.jitDue = traceJITDue
+            if !fromInterp, let s = chosen?.slot {
+                base.uploadStart = s.uploadStart
+                base.copyStart = s.copyStart
+            }
             // Emitted once both the GPU completion and the presentation have been seen.
             let box = TraceBox(base, trace)
             traceBox = box

@@ -69,6 +69,13 @@ final class Collector: @unchecked Sendable {
 }
 let col = Collector()
 
+/// tracelog=: the display's vsync timeline during a measurement (a second display link on the
+/// session view, main thread): `timestamp` (the vsync) and `targetTimestamp` (the next one).
+final class VsyncRecorder: NSObject {
+    var ticks: [(Double, Double)] = []
+    @objc func tick(_ l: CADisplayLink) { ticks.append((l.timestamp, l.targetTimestamp)) }
+}
+
 @MainActor final class Driver: NSObject, NSApplicationDelegate {
     func profile(_ interp: PerformanceSettings.FrameInterpolation) -> ConnectionProfile {
         // host= / user= select another server (real host: password from the NARU_PASS environment, never printed)
@@ -95,6 +102,7 @@ let col = Collector()
 
     func applicationDidFinishLaunching(_ n: Notification) {
         naru_set_log_level(1)
+        MetalRenderer.traceUploadStages = true
         SessionManager.shared.install()
         Task { await self.main() }
     }
@@ -279,6 +287,13 @@ let col = Collector()
         installHooks(r, exact: exact)
         let s0 = r.stats.snapshot(), i0 = r.interpolationStats(), w0 = r.uploadWaitStats()
         let cpu0 = cpuSeconds(), t0 = CACurrentMediaTime()
+        var vsyncRec: VsyncRecorder?, vsyncLink: CADisplayLink?
+        if opts["tracelog"] != nil {
+            let rec = VsyncRecorder()
+            let l = c.desktopView.displayLink(target: rec, selector: #selector(VsyncRecorder.tick(_:)))
+            l.add(to: .main, forMode: .common)
+            vsyncRec = rec; vsyncLink = l
+        }
         var toggled: [String] = []
         if opt("toggle", "0") == "1" {
             await sleep(seconds / 3); r.setFrameInterpolation(.auto); toggled.append("auto@\(String(format: "%.1f", CACurrentMediaTime() - t0))")
@@ -288,6 +303,7 @@ let col = Collector()
             await sleep(seconds)
         }
         let dt = CACurrentMediaTime() - t0, cpu = cpuSeconds() - cpu0
+        vsyncLink?.invalidate()
         r.presentTrace = nil; r.interpolatorFeedHook = nil; r.drawSourceHook = nil
         for _ in 0..<100 { col.lock.lock(); let p = col.pendingChecks; col.lock.unlock(); if p == 0 { break }; await sleep(0.05) }
         await sleep(0.2)   // late presented handlers
@@ -298,6 +314,29 @@ let col = Collector()
         let traces = col.traces.filter { $0.presented > 0 }.sorted { $0.presented < $1.presented }
         let feeds = col.feeds
         col.lock.unlock()
+        if let path = opts["tracelog"] {
+            // tracelog=PATH: every presented draw, raw stage stamps (s), appended as JSON lines
+            // (scripts/bench/baseline/render_stages.py splits them per stage).
+            var lines = ""
+            for (ts, tt) in vsyncRec?.ticks ?? [] {
+                lines += String(format: "{\"label\":\"%@\",\"vsync\":%.9f,\"next\":%.9f}\n", "\(label) \(mode)", ts, tt)
+            }
+            for t in traces {
+                let row: [String: Any] = [
+                    "label": "\(label) \(mode)", "hz": hz, "seq": t.seq, "gen": t.phase != nil,
+                    "uploadStart": t.uploadStart, "copyStart": t.copyStart, "arrival": t.arrival,
+                    "drawStart": t.drawStart, "gotDrawable": t.gotDrawable, "committed": t.committed,
+                    "scheduled": t.scheduled, "gpuStart": t.gpuStart, "gpuEnd": t.gpuEnd,
+                    "presented": t.presented, "link": t.linkTimestamp, "target": t.target,
+                    "onArrival": t.onArrival, "jit": t.jit, "jitDue": t.jitDue]
+                let d = try! JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])
+                lines += String(decoding: d, as: UTF8.self) + "\n"
+            }
+            if let h = FileHandle(forWritingAtPath: path) ?? {
+                FileManager.default.createFile(atPath: path, contents: nil); return FileHandle(forWritingAtPath: path) }() {
+                h.seekToEndOfFile(); h.write(Data(lines.utf8)); try? h.close()
+            }
+        }
         let intervals = zip(traces.dropFirst(), traces).map { ($0.presented - $1.presented) * 1000 }
         // on-time of generated frames: offset from plan, relative to the real frames' constant offset
         let realOff = traces.filter { $0.phase == nil && $0.planned > 0 }.map { $0.presented - $0.planned }
@@ -364,6 +403,8 @@ let col = Collector()
             "real_frames_shown": lat.count, "stages": stages,
             "source_frames_not_shown": max(0, Int(s1.remoteUpdates - s0.remoteUpdates) - lat.count),
             "cpu_pct": 100 * cpu / dt, "footprint_mb": footprintMB(),
+            "metal_allocated_mb": Double(r.device.currentAllocatedSize) / 1_048_576,
+            "screen": c.window?.screen?.localizedName ?? "?",
             "link_paused_at_end": c.desktopView.isDisplayLinkPaused,
             "layer_colorspace": (c.desktopView.layer as? CAMetalLayer)?.colorspace?.name as String? ?? "nil",
         ]

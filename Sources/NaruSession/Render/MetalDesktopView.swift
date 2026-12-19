@@ -455,11 +455,12 @@ final class MetalDesktopView: NSView {
     }
 
     /// Draws the newest frame now (arrival or late-latch timer) under the pacer's rule.
-    private func commitNow(jit: Bool) {
+    private func commitNow(jit: Bool, due: CFTimeInterval = 0) {
         guard tap.dirty.exchange(false) else { return }
         let r = renderer.draw(in: metalLayer, synchronous: false, viewID: interpolationViewID,
                               monitorKey: monitorKey, wholeIfMissing: wholeIfMissing, tap: tap,
-                              onArrival: true, presented: pacer.feedback(jit: jit))
+                              onArrival: true, traceJIT: jit, traceJITDue: due,
+                              presented: pacer.feedback(jit: jit))
         if r.committed > 0 { pacer.noteCommit(r.committed) }
         if r.drew {
             presentedCount &+= 1
@@ -499,6 +500,7 @@ final class MetalDesktopView: NSView {
     }
 
     private func jitFire() {
+        let due = jitDue     // (trace only)
         jitTimer?.cancel()
         jitTimer = nil
         jitDue = 0
@@ -509,7 +511,7 @@ final class MetalDesktopView: NSView {
             scheduleJIT()   // (a drain window, or the timer fired early)
             return
         }
-        commitNow(jit: true)
+        commitNow(jit: true, due: due)
     }
 
     /// Diagnostics: true while the display link is stopped (idle session).
