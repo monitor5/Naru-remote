@@ -294,16 +294,40 @@ final class KeyboardTranslatorTests: XCTestCase {
     }
 
     /// keyboard.md: "This applies only when ⌘ is held alone (⌘⇧Q is Win+Shift+Q)".
-    func testCmdShiftQIsWinShiftQ() throws {
+    func testCmdShiftQIsWinShiftQ() {
         let r = Rig()
         XCTAssertEqual(r.mod(.lShift, true), [down(RDPScancode.lShift)])
         r.mod(.lCmd, true)
         XCTAssertFalse(r.t.isLocalShortcut(keyCode: MacKeyCode.q, modifierFlags: r.flags), "not local: the view sends keyDown")
-        let got = r.key(MacKeyCode.q)
+        XCTAssertEqual(r.key(MacKeyCode.q), [down(RDPScancode.lWin), down(SC.q)], "⌘⇧Q → Win+Shift+Q")
+        XCTAssertEqual(r.keyUp(MacKeyCode.q), [up(SC.q)])
         r.finish()
-        if got != [down(RDPScancode.lWin), down(SC.q)] {
-            throw XCTSkip("BUG: ⌘⇧Q sends \(got) instead of Win+Shift+Q: pressKey drops every smartLocalKeys key while smart ⌘ is down, without the ⌘-alone check isLocalShortcut uses")
-        }
+    }
+
+    /// The other ⌘-not-alone forms of the local keys reach the host too: ⌘⇧M, ⌘⌥Q.
+    func testCmdWithOtherModifiersSendsQAndM() {
+        let r = Rig()
+        r.mod(.lShift, true)
+        r.mod(.lCmd, true)
+        XCTAssertFalse(r.t.isLocalShortcut(keyCode: MacKeyCode.m, modifierFlags: r.flags))
+        XCTAssertEqual(r.key(MacKeyCode.m), [down(RDPScancode.lWin), down(0x32)], "⌘⇧M → Win+Shift+M")
+        r.finish()
+
+        let a = Rig()
+        XCTAssertEqual(a.mod(.lAlt, true), [down(RDPScancode.lAlt)])
+        a.mod(.lCmd, true)
+        XCTAssertFalse(a.t.isLocalShortcut(keyCode: MacKeyCode.q, modifierFlags: a.flags))
+        XCTAssertEqual(a.key(MacKeyCode.q), [down(RDPScancode.lWin), down(SC.q)], "⌘⌥Q → Win+Alt+Q")
+        a.finish()
+
+        // ⌘ alone again after the others went up: local, nothing sent (as before)
+        let b = Rig()
+        b.mod(.lShift, true)
+        b.mod(.lCmd, true)
+        b.mod(.lShift, false)
+        XCTAssertTrue(b.t.isLocalShortcut(keyCode: MacKeyCode.q, modifierFlags: b.flags))
+        XCTAssertEqual(b.key(MacKeyCode.q), [], "⌘Q (⌘ alone) is never sent")
+        b.finish()
     }
 
     func testEscapeHatchesAreLocalInEveryMode() {

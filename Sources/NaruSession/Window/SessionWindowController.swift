@@ -98,6 +98,9 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
     private var revealTimer: Timer?
 
     private var session: RDPSession?
+    /// Keys / buttons the server may still hold when an engine session is replaced (quiet
+    /// reconnect, display-mode switch, Reconnect, network retry): the next one releases them.
+    private let heldInput = HeldInputCarry()
     private var state: SessionState = .idle
     private var isClosing = false
     /// liveness: automatic fresh-session retries after a network failure (reset on connect)
@@ -716,7 +719,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
     private func connect() {
         guard !isClosing, session == nil else { return }
         window?.contentView?.layoutSubtreeIfNeeded()
-        let s = RDPSession(profile: profile, renderer: renderer)
+        let s = RDPSession(profile: profile, renderer: renderer, inputCarry: heldInput)
         s.delegate = self
         session = s
         // a new engine session reports an HDR stream afresh: unless it does within the hysteresis

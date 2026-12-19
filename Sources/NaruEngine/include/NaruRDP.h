@@ -238,6 +238,26 @@ extern "C"
 	/* Call when the session view gains keyboard focus: syncs lock keys (NARU_LED_*). */
 	void naru_send_focus_in(naru_session* session, uint32_t leds);
 
+	/* Input still held on the server across engine sessions. The engine remembers what the
+	 * server was told is held (keys, buttons) and releases it after its own auto-reconnect.
+	 * When the app replaces the engine session instead (quiet reconnect, display-mode switch,
+	 * network retry: a new naru_session to the same Windows session), that knowledge is handed
+	 * over: copy it from the old session after naru_session_disconnect, give it to the new one
+	 * before naru_session_connect; the new session releases it right after it connects, before
+	 * any new input. */
+	typedef struct naru_held_input naru_held_input;
+
+	/* What the server was told is held and was not released. Call after
+	 * naru_session_disconnect (queued input is dropped then; nothing more goes out). NULL when
+	 * nothing is held. Free with naru_held_input_free. */
+	naru_held_input* naru_session_copy_held_input(naru_session* session);
+
+	/* Before naru_session_connect: the session starts out believing `held` is down and sends
+	 * the releases once connected. Does not take ownership. NULL: no-op. */
+	void naru_session_inherit_held_input(naru_session* session, const naru_held_input* held);
+
+	void naru_held_input_free(naru_held_input* held);
+
 	/* ---- clipboard ------------------------------------------------------------------ */
 
 	/* Tell the session the local pasteboard changed (call from the main thread, e.g. on

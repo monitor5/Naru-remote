@@ -583,11 +583,15 @@ final class MetalDesktopView: NSView {
         host?.inputSink?.mouseMove(move.x, move.y)
     }
 
+    /// Input while there is no sink (not connected: connecting, reconnecting, a quiet
+    /// reconnect or network retry in progress) goes nowhere, releases included. That never
+    /// leaves a button or key down on the host: the engine owns what the server was told is
+    /// held and releases it once a connection exists again: after its own auto-reconnect
+    /// (naru_input.c resync) and, when the window replaced the engine session, in the next one
+    /// (HeldInputCarry). Ups always go while there is a sink (also over the connection bar).
     private func button(_ b: MouseButton, down: Bool, _ event: NSEvent) {
-        // BUG(architecture.md §6.2): ups are dropped too while there is no sink (the comment below
-        // says they always go); kept as is in the refactor, fixed in step 19+.
         guard let session = host?.inputSink else { return }
-        if down, host?.isPointerOverChrome(event) == true { return } // [chrome C3] (ups always go)
+        if down, host?.isPointerOverChrome(event) == true { return } // [chrome C3]
         // Smart ⌘: ⌘-click becomes Ctrl-click and cancels the bare-⌘ Win tap.
         if down { session.send(translator.noteNonKeyActivity()) }
         flushMouseMove()
@@ -749,6 +753,7 @@ final class MetalDesktopView: NSView {
         session.send(translator.keyDown(keyCode: event.keyCode, modifierFlags: mods, isRepeat: event.isARepeat))
     }
 
+    /// No sink: the up goes nowhere, the engine releases the key (see `button`).
     override func keyUp(with event: NSEvent) {
         guard let session = host?.inputSink else { return }
         session.send(translator.keyUp(keyCode: event.keyCode, modifierFlags: event.modifierFlags.rawValue))

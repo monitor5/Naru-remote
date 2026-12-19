@@ -35,8 +35,15 @@ typedef struct naru_input_sent naru_input_sent;
 naru_input_sent* naru_input_sent_new(void);
 void naru_input_sent_free(naru_input_sent* st);
 
-/* After c went out on the wire. */
+/* As c goes out on the wire. naru_cmd_drain notes a batch under q->lock before it sends it,
+ * so a copy taken under the lock (naru_session_copy_held_input) never misses a press that may
+ * reach the server. */
 void naru_input_sent_note(naru_input_sent* st, const naru_cmd* c);
+
+/* dst also believes everything src holds is down (keys, Unicode keys, buttons at src's last
+ * pointer position); the focus / lock-key state is not carried. A new engine session takes
+ * over the old one's holds this way (naru_session_inherit_held_input). */
+void naru_input_sent_inherit(naru_input_sent* dst, const naru_input_sent* src);
 
 /* Anything held? */
 bool naru_input_sent_any_down(const naru_input_sent* st);
