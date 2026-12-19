@@ -5,60 +5,10 @@ import NaruEngine
 import os
 
 // MARK: - Values handed to the UI
+// The value types (DisconnectReason, CertificatePrompt, CredentialKind/Prompt/Answer, RemoteDisplay,
+// SessionState) live in NaruCore (SessionValues.swift); their C conversions stay here.
 
-struct DisconnectReason: Sendable {
-    var errorCode: UInt32
-    var errorName: String
-    var errorText: String
-    var errorInfo: UInt32
-    var infoText: String
-    var byUser: Bool
-    /// The engine gave up because every automatic reconnect was closed again right away.
-    var unstable: Bool = false
-    /// The server could not be reached any more (link dead / reconnects failed for the give-up
-    /// period), not a server decision: the window reconnects by itself when the network changes.
-    var networkFailure: Bool = false
-}
-
-struct CertificatePrompt: Sendable {
-    var host: String
-    var port: UInt16
-    var commonName: String
-    var subject: String
-    var issuer: String
-    var fingerprint: String
-    var flags: UInt32
-    var changed: Bool
-    var oldSubject: String
-    var oldIssuer: String
-    var oldFingerprint: String
-}
-
-enum CredentialKind: Sendable { case server, gateway, smartcardPIN, other }
-
-struct CredentialPrompt: Sendable {
-    var kind: CredentialKind
-    var username: String
-    var domain: String
-}
-
-struct CredentialAnswer: Sendable {
-    var username: String
-    var domain: String
-    var password: String
-    var remember: Bool
-}
-
-/// Display parameters for `naru_session_set_display` / `naru_session_resize`.
-struct RemoteDisplay: Equatable, Sendable {
-    var width: Int
-    var height: Int
-    var desktopScale: Int
-    var deviceScale: Int
-}
-
-enum SessionState: Equatable, Sendable {
-    case idle, connecting, connected, reconnecting, disconnected
+extension SessionState {
     init(_ s: naru_state) {
         switch s {
         case NARU_STATE_CONNECTING: self = .connecting
@@ -394,13 +344,8 @@ final class RDPSession: @unchecked Sendable {
         if let h = handle { naru_clipboard_local_changed(h) }
     }
 
-    /// Numbers the adaptive Retina policy watches. nil when not connected.
-    struct LinkQuality {
-        var rttMs: Int          // 0 = not reported
-        var bandwidthKbps: Int  // 0 = not reported
-        var fps: Double
-        var decodeMs: Double
-    }
+    /// Numbers the adaptive Retina policy watches (NaruCore `LinkSample`). nil when not connected.
+    typealias LinkQuality = LinkSample
 
     @MainActor func linkQuality() -> LinkQuality? {
         guard let h = handle else { return nil }
@@ -411,18 +356,9 @@ final class RDPSession: @unchecked Sendable {
                            fps: Double(st.fps), decodeMs: Double(st.decode_ms))
     }
 
-    /// What the graphics pipeline is doing right now (codec-verification.md). nil when not
+    /// What the graphics pipeline is doing right now (NaruCore `VideoCodecSample`). nil when not
     /// connected or before the first graphics update.
-    struct VideoCodecState {
-        var capsVersion: UInt32      // RDPGFX capset the server confirmed, 0 = none
-        var codec: String            // e.g. "HEVC 4:2:0", "H.264 AVC444v2", "" = none yet
-        var isHEVC: Bool { codec.hasPrefix("HEVC") }
-        var codecFailures: UInt64    // dropped video commands (decode failed)
-        var failureRun: UInt32       // consecutive failures now (picture stale while > 0)
-        var gfxChannelClosed: UInt32 // graphics channel closed while connected: frozen picture
-        var lastFailedCodec: UInt32  // RDPGFX codecId of the last failure (0x01 AV1, 0x10 HEVC …)
-        var refreshRequests: UInt32
-    }
+    typealias VideoCodecState = VideoCodecSample
 
     @MainActor func videoCodecState() -> VideoCodecState? {
         guard let h = handle else { return nil }
