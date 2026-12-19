@@ -1,7 +1,7 @@
 // swift-tools-version: 5.10
 // hs-client: the e2e client for the host setup runtime (docs/handoff/hostsetup-runtime.md).
 // Sources/HostSetupCore -> Sources/NaruSession/HostSetup/Core (pure part, its own module here),
-// Sources/NaruRDP -> the facade, Sources/NaruCore + Sources/NaruHostTuning -> the model (HostTuning.Flow), Frameworks -> the live engine.
+// Sources/NaruEngine -> the facade, Sources/NaruCore + Sources/NaruHostTuning -> the model (HostTuning.Flow), Frameworks -> the live engine.
 // Unit tests live in the root package (Tests/NaruSessionTests/HostSetup). Run: ./run.sh
 import PackageDescription
 
@@ -11,9 +11,9 @@ let package = Package(
     targets: [
         .binaryTarget(name: "FreeRDP", path: "Frameworks/FreeRDP.xcframework"),
         .target(
-            name: "NaruRDP",
+            name: "NaruEngine",
             dependencies: ["FreeRDP"],
-            path: "Sources/NaruRDP",
+            path: "Sources/NaruEngine",
             cSettings: [.headerSearchPath("session"), .headerSearchPath("input"), .headerSearchPath("graphics"), .headerSearchPath("clipboard"), .headerSearchPath("channels"), .unsafeFlags(["-Wno-deprecated-declarations", "-fobjc-arc"])],
             linkerSettings: [
                 .linkedLibrary("z"), .linkedLibrary("cups"),
@@ -29,6 +29,6 @@ let package = Package(
         .target(name: "NaruCore", path: "Sources/NaruCore"),
         .target(name: "NaruHostTuning", dependencies: ["NaruCore"], path: "Sources/NaruHostTuning"),
         .target(name: "HostSetupCore", dependencies: ["NaruCore", "NaruHostTuning"], path: "Sources/HostSetupCore"),
-        .executableTarget(name: "hs-client", dependencies: ["NaruRDP", "HostSetupCore", "NaruCore"], path: "Sources/hs-client"),
+        .executableTarget(name: "hs-client", dependencies: ["NaruEngine", "HostSetupCore", "NaruCore"], path: "Sources/hs-client"),
     ]
 )

@@ -1,6 +1,6 @@
 # Naru (나루) — macOS RDP 클라이언트
 
-Windows App을 대체하는 네이티브 Mac RDP 클라이언트. Swift/AppKit/Metal → C 파사드(`Sources/NaruRDP`) → 자체 패치를 얹은 FreeRDP 3.34.2(정적 `Frameworks/FreeRDP.xcframework`).
+Windows App을 대체하는 네이티브 Mac RDP 클라이언트. Swift/AppKit/Metal → C 파사드(`Sources/NaruEngine`, 공개 헤더 `include/NaruRDP.h`) → 자체 패치를 얹은 FreeRDP 3.34.2(정적 `Frameworks/FreeRDP.xcframework`).
 
 **작업을 이어받으면 먼저 `docs/handoff/HANDOFF.md`의 "여기부터" 절을 읽는다.** 워크스트림별 상세는 같은 폴더의 개별 노트에 있다.
 
@@ -30,7 +30,7 @@ Windows App을 대체하는 네이티브 Mac RDP 클라이언트. Swift/AppKit/M
 
 ```bash
 swift build                                   # 앱·프로브 전체 빌드
-swift test                                    # 단위 테스트(Tests/: NaruCore·NaruHostTuning·NaruSession·NaruRDP)
+swift test                                    # 단위 테스트(Tests/: NaruCore·NaruHostTuning·NaruSession·NaruEngine)
 scripts/test.sh                               # 빌드+단위 테스트+화면 없는 루프백 묶음(clip·hostsetup·interp·uploadbench·hdr-present), 묶음마다 PASS/FAIL 한 줄
 scripts/test.sh --onscreen                    # 위 + 화면 하네스(잠금 해제 필요, 작은 창)
 bash scripts/make-app.sh                      # dist/Naru.app 패키징
@@ -41,4 +41,4 @@ Tools/harness/<이름>/run.sh                   # 하네스 하나만(README.md 
 Tools/winhost/probe.sh <label> --seconds 3 -- /gfx:AVC444:on /multitransport:udp -clipboard   # 실제 호스트, 읽기 전용
 ```
 
-테스트는 두 곳에 있다. 순수 로직은 루트 패키지의 `Tests/<모듈>Tests/`(`@testable import`, 픽스처·골든 파일 포함, C 테스트는 `Tests/NaruRDPTestCases`)이고, 로컬 서버나 화면이 필요한 하네스는 `Tools/harness/<이름>/`(각각 `README.md`와 `run.sh`, 마지막 줄 `PASS|FAIL <이름> …`)다. 빌드 산출물·로그는 모두 `.build*/`(주로 `.build-harness/`)로 가고 무시된다. `build/`는 대부분 무시되며, 남은 `build/*-tests`·`build/perf` 소스는 예전 실험 기록이라 `.gitignore`의 예외 규칙으로만 남아 있다(새 하네스는 `Tools/harness`에 만든다). 핸드오프 문서는 `docs/handoff/*.md`, 실제 호스트 도구는 `Tools/winhost`의 스크립트다. 소스를 옮긴 뒤 하네스 심볼릭 링크가 끊기면 `scripts/dev/relink-harnesses.py`. `vendor/`와 `Frameworks/FreeRDP.xcframework`는 저장소에 없고, 엔진 바이너리는 릴리스에 첨부돼 있다.
+테스트는 두 곳에 있다. 순수 로직은 루트 패키지의 `Tests/<모듈>Tests/`(`@testable import`, 픽스처·골든 파일 포함, C 테스트는 `Tests/NaruEngineTestCases`)이고, 로컬 서버나 화면이 필요한 하네스는 `Tools/harness/<이름>/`(각각 `README.md`와 `run.sh`, 마지막 줄 `PASS|FAIL <이름> …`)다. 빌드 산출물·로그는 모두 `.build*/`(주로 `.build-harness/`)로 가고 무시된다. `build/`는 대부분 무시되며, 남은 `build/*-tests`·`build/perf` 소스는 예전 실험 기록이라 `.gitignore`의 예외 규칙으로만 남아 있다(새 하네스는 `Tools/harness`에 만든다). 핸드오프 문서는 `docs/handoff/*.md`, 실제 호스트 도구는 `Tools/winhost`의 스크립트다. 소스를 옮긴 뒤 하네스 심볼릭 링크가 끊기면 `scripts/dev/relink-harnesses.py`. `vendor/`와 `Frameworks/FreeRDP.xcframework`는 저장소에 없고, 엔진 바이너리는 릴리스에 첨부돼 있다.

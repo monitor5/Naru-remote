@@ -1,4 +1,4 @@
-// naru-probe — headless connection tester for the NaruRDP bridge.
+// naru-probe — headless connection tester for the NaruEngine bridge.
 //
 //   naru-probe [--user U] [--password P] [--domain D] [--size WxH] [--seconds N]
 //              [--png out.png] [--trust] [--log N] [--resize WxH] [--input]
@@ -43,7 +43,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
-import NaruRDP
+import NaruEngine
 import UniformTypeIdentifiers
 
 final class Probe {

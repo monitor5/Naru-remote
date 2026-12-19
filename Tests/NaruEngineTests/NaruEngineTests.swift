@@ -1,9 +1,9 @@
 import XCTest
-import NaruRDPTestCases
+import NaruEngineTestCases
 
-/// Runs the facade's C/ObjC test cases (Tests/NaruRDPTestCases). Each case prints its own
+/// Runs the facade's C/ObjC test cases (Tests/NaruEngineTestCases). Each case prints its own
 /// per-check FAIL lines to stdout; here only the totals are asserted.
-final class NaruRDPTests: XCTestCase {
+final class NaruEngineTests: XCTestCase {
     private func run(_ name: String, minChecks: Int, _ body: (UnsafeMutablePointer<Int32>) -> Int32) {
         var checks: Int32 = 0
         let failures = body(&checks)

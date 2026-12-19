@@ -127,7 +127,7 @@ Progressive 샘플 분석 (`/private/tmp/claude-501/s/773180564591/scratchpad/ru
 - (c) 안전성: 크다. 연결 전 단계(GCC, 라이선스, NLA)는 인증 전 공격 면이다.
 - 비용: 이 부분만 떼어 Rust로 바꾸는 것은 사실상 불가능하다. 채널, 코덱, gdi가 모두 `rdpContext`와 `rdpSettings`에 묶여 있다. 할 거라면 IronRDP 전면 이전(§3, §4)이다.
 
-### 2.5 우리 C 파사드 (`Sources/NaruRDP`, ≈6.2k행)
+### 2.5 우리 C 파사드 (`Sources/NaruEngine`, ≈6.2k행)
 - (a)(b) 없음. 큐는 2048칸 링과 마우스 이동 합치기로 이미 가볍다 [문서 engine.md]. `naru_end_paint`는 사각형 64개까지 스택을 쓴다(`naru_session.c:122`).
 - (c) 작음. TSan 0건, `leaks` 0건, 재연결 해머 테스트를 거쳤다 [측정 engine.md "TSan", "Leaks"].
 - **판정: 하지 말 것.** 파사드가 존재하는 이유는 FreeRDP C API에 붙는 것이다. Rust로 바꾸면 Swift↔Rust↔C 경계가 둘로 늘어날 뿐이다.

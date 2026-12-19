@@ -1,5 +1,5 @@
 /* Link liveness: dead-link detection, per-attempt connect deadlines, our own reconnect loop
- * and network / sleep hints. Private to the NaruRDP target. Design and measurements:
+ * and network / sleep hints. Private to the NaruEngine target. Design and measurements:
  * docs/handoff/liveness.md. Every hook below is marked "liveness" where it is called. */
 #ifndef NARU_LIVENESS_H
 #define NARU_LIVENESS_H

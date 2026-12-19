@@ -9,7 +9,7 @@
 
 #include "naru_clip_convert.h"
 #include "naru_clip_image.h"
-#include "NaruRDPTestCases.h"
+#include "NaruEngineTestCases.h"
 
 static int g_fail = 0, g_pass = 0;
 

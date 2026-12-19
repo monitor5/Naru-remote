@@ -12,7 +12,7 @@
 1. **지금 "렉 먹고 끊기는" 쪽의 가장 큰 구멍은 코덱 선택이 아니라 코덱 실패 처리다.**
    - 서버가 보낸 그래픽을 클라이언트가 처리하지 못하면 FreeRDP는 대개 세션을 끊지 않는다. 대신 **GFX 채널을 조용히 닫는다.** 연결은 살아 있고 입력도 가는데 화면만 영영 멈춘다. 경로: `rdpgfx_recv_pdu` 오류 → `rdpgfx_on_data_received` 루프 중단 → drdynvc가 `dvcman_channel_close` 호출. 근거: 코드 `channels/rdpgfx/client/rdpgfx_main.c:2777-2782`, `channels/drdynvc/client/drdynvc_main.c:1985-1986, 2067-2068`.
    - H.264/HEVC 디코드 실패는 "ignoring update"로 넘어간다. 이 경우 다음 키 프레임이 올 때까지 해당 영역이 깨지거나 멈춘 채로 남는다(코드 `libfreerdp/gdi/gfx.c:895-898, 995-998, 1090-1093`).
-   - Naru 쪽에는 이런 상태를 알아채는 장치가 하나도 없다. `naru_stats_channel_disconnected`는 caps 값만 0으로 되돌린다(코드 `Sources/NaruRDP/naru_stats.c:364-370`).
+   - Naru 쪽에는 이런 상태를 알아채는 장치가 하나도 없다. `naru_stats_channel_disconnected`는 caps 값만 0으로 되돌린다(코드 `Sources/NaruEngine/naru_stats.c:364-370`).
    - 반대로 서버가 그래픽 오류로 세션을 끊으면(`ERRINFO_GRAPHICS_SUBSYSTEM_FAILED`) FreeRDP는 같은 설정으로 자동 재연결한다(코드 `client/common/client.c:1588-1595`). 그래서 같은 코덱으로 다시 죽고, 4번 반복되면 "unstable"로 포기한다(코드 `naru_session.c:897-952`).
    - **결론: 첫 작업은 (a) 화면 정지 감지, (b) 다시 그리기 요청, (c) 문제 코덱을 끄고 조용히 재연결하는 폴백 사다리다.** 재연결 장치(`switchDisplayMode`, 깜빡임 방지 오버레이)는 이미 있다.
 2. **HEVC(H.265), 클라이언트 쪽은 준비가 끝났고 측정으로 다시 확인했다.**
@@ -340,7 +340,7 @@ wevtutil qe Microsoft-Windows-RemoteDesktopServices-RdpCoreTs/Operational /q:"*[
      - (f) `ERRINFO_GRAPHICS_SUBSYSTEM_FAILED`로 세션 종료
   2. 파사드에 `naru_event_gfx_stalled(kind)` 콜백과 HUD 행을 추가한다.
   3. naru-probe에 `--expect-recovery` 같은 검사를 넣는다.
-- 파일: `Sources/NaruRDP/naru_stats.c`, `naru_session.c`, `naru_internal.h`, `include/naru.h`(공개 API), `Tools/naru-probe/main.swift`.
+- 파일: `Sources/NaruEngine/naru_stats.c`, `naru_session.c`, `naru_internal.h`, `include/naru.h`(공개 API), `Tools/naru-probe/main.swift`.
 - 검증: 6종 주입마다 감지 이벤트가 1초 안에 나오는지. 정상 세션 30분 동안 오탐 0인지(로컬 + 실기 읽기 전용).
 - 위험: 낮음(관측만). 서버 빌드는 `build/research-codec/srv-*` 절차를 재사용한다.
 

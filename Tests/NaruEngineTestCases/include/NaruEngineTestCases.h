@@ -1,5 +1,5 @@
-/* C/ObjC unit tests of the NaruRDP facade. Each returns its failure count and stores the number
- * of checks it ran; Tests/NaruRDPTests wraps each one in an XCTest. */
+/* C/ObjC unit tests of the NaruEngine facade. Each returns its failure count and stores the number
+ * of checks it ran; Tests/NaruEngineTests wraps each one in an XCTest. */
 #ifndef NARU_RDP_TEST_CASES_H
 #define NARU_RDP_TEST_CASES_H
 

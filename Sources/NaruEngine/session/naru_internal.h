@@ -1,4 +1,4 @@
-/* Private to the NaruRDP target. */
+/* Private to the NaruEngine target. */
 #ifndef NARU_INTERNAL_H
 #define NARU_INTERNAL_H
 

@@ -16,6 +16,6 @@ else
         "$ROOT/build/deps/lib/libcrypto.a" "$ROOT/build/deps/lib/libjson-c.a")
 fi
 # FACADE=1: also the facade's naru_colour.c (test mode "facade")
-EXTRA=(); [ "${FACADE:-0}" = 1 ] && EXTRA=(-DNARU_FACADE_TEST -I"$ROOT/Sources/NaruRDP" -I"$ROOT/Sources/NaruRDP/include" -I"$ROOT/Sources/NaruRDP/graphics" -I"$ROOT/Sources/NaruRDP/session" "$ROOT/Sources/NaruRDP/graphics/naru_colour.c")
+EXTRA=(); [ "${FACADE:-0}" = 1 ] && EXTRA=(-DNARU_FACADE_TEST -I"$ROOT/Sources/NaruEngine" -I"$ROOT/Sources/NaruEngine/include" -I"$ROOT/Sources/NaruEngine/graphics" -I"$ROOT/Sources/NaruEngine/session" "$ROOT/Sources/NaruEngine/graphics/naru_colour.c")
 clang -fobjc-arc -std=gnu11 -g -O2 -Wall -Wno-unused-result -Wno-deprecated-declarations -Wno-missing-braces "$@" \
   "${INC[@]}" "$D/colourtest.m" "${EXTRA[@]}" -o "$OUT" "${LIBS[@]}" $FW

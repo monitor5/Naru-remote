@@ -1,7 +1,7 @@
 import Foundation
 import NaruCore
 import NaruHostTuning
-import NaruRDP
+import NaruEngine
 
 // Host setup runtime: what the setup controller needs from the engine session (main thread, like
 // every other naru_* call of RDPSession; no-ops once closed).

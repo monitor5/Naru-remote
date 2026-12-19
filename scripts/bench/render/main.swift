@@ -9,7 +9,7 @@
 //     SCREEN: fast (the screen with the highest maximumFramesPerSecond) | main
 import AppKit
 import Metal
-import NaruRDP
+import NaruEngine
 import QuartzCore
 
 let args = CommandLine.arguments

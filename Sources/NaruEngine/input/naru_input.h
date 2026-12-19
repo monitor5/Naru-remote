@@ -1,7 +1,7 @@
 /* Input safety: the command ring's overflow policy and the "sent state" (which keys and
  * buttons the server believes are down), so a stall, an overflow or a reconnect can never leave
  * a key or button held on the remote. Pure logic: no FreeRDP calls, no I/O — unit-tested by
- * build/liveness/input-test (liveness.md, "Input safety"). Private to NaruRDP. */
+ * build/liveness/input-test (liveness.md, "Input safety"). Private to NaruEngine. */
 #ifndef NARU_INPUT_H
 #define NARU_INPUT_H
 

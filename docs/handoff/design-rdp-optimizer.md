@@ -52,7 +52,7 @@
 
 ### 3.1 세션에서 바로 아는 것 (원격 PC 접근 없음)
 
-이미 통계로 갖고 있다(`Sources/NaruRDP/include/NaruRDP.h`의 통계 구조체, `RDPSession.swift`의 HUD 행).
+이미 통계로 갖고 있다(`Sources/NaruEngine/include/NaruRDP.h`의 통계 구조체, `RDPSession.swift`의 HUD 행).
 
 - 서버가 확정한 그래픽 버전(`gfx_caps_version`: 10.7이면 H.264까지, 11.x면 HEVC 가능), 실제 코덱, 하드웨어 디코딩 여부
 - 프레임 속도, 디코딩 시간, 왕복 지연, 대역폭 추정, 전송 방식(TCP/UDP), 재연결 횟수

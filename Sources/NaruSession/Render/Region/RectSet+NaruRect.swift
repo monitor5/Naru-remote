@@ -1,6 +1,6 @@
 // Thin bridge between the facade's `naru_rect` and the renderer-independent `IntRect` /
 // `RectSet` (kept apart so RectSet.swift can move to its own module unchanged).
-import NaruRDP
+import NaruEngine
 
 extension IntRect {
     @inlinable init(_ r: naru_rect) {

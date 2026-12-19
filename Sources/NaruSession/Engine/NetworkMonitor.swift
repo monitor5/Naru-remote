@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 import Network
-import NaruRDP
+import NaruEngine
 
 /// Network-path and sleep/wake hints for the engine's link liveness (docs/handoff/liveness.md,
 /// WP3). One process-wide `NWPathMonitor` on the default (any-interface) path plus NSWorkspace

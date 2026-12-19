@@ -1,6 +1,6 @@
 # Naru — 핸드오프 (2026-12-17 20:25 KST 기준)
 
-Mac용 RDP 클라이언트(Windows App 대체). Swift/AppKit/Metal → C facade(`Sources/NaruRDP`) → 로컬 패치된 FreeRDP 3.34.2(정적 xcframework).
+Mac용 RDP 클라이언트(Windows App 대체). Swift/AppKit/Metal → C facade(`Sources/NaruEngine`) → 로컬 패치된 FreeRDP 3.34.2(정적 xcframework).
 이 문서는 **전체 인덱스**다. 워크스트림별 상세는 같은 폴더의 개별 노트에 있다. 재개할 때는 이 문서 → 해당 노트 순으로 읽는다.
 
 작업 방식(사용자 지시): 오케스트레이터가 Opus 하위 에이전트를 적극 병행. 응답은 한국어. 에이전트는 마일스톤마다 자기 노트를 갱신.
@@ -272,7 +272,7 @@ Mac용 RDP 클라이언트(Windows App 대체). Swift/AppKit/Metal → C facade(
 
 ## 4. 남은 통합 작업 (성능 작업이 정리된 뒤, 권장 순서)
 
-세션 쪽 파일(`Sources/NaruRDP/*`, `MetalRenderer.swift`, `MetalDesktopView.swift`, `SessionWindowController.swift`, `RDPSession.swift`)은 성능 에이전트 전용으로 묶어 두었다. §2를 정리한 다음 아래를 **한 번에 한 에이전트씩**(같은 파일을 건드림) 진행:
+세션 쪽 파일(`Sources/NaruEngine/*`, `MetalRenderer.swift`, `MetalDesktopView.swift`, `SessionWindowController.swift`, `RDPSession.swift`)은 성능 에이전트 전용으로 묶어 두었다. §2를 정리한 다음 아래를 **한 번에 한 에이전트씩**(같은 파일을 건드림) 진행:
 
 1. **패치 병합·엔진 교체**(§3).
 2. **프레임 보간 연결** — interpolation.md §4: `upload` 끝에서 `ingest`, `draw`에서 `frame(view:at:refreshInterval:)`, `MetalDesktopView.tick`에 `targetTimestamp`, 뷰별 `setView`. HUD 행 추가(원본/출력 fps, 생성/버림, 처리 ms, 배율). 설정은 이미 있음(`PerformanceSettings.frameInterpolation`: off/auto/x2/x3/x4). HDR 스트림에서는 끔.

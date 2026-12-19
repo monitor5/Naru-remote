@@ -1,10 +1,10 @@
-/* Unit tests of the input safety logic (Sources/NaruRDP/input/naru_input.c): no network.
- * Run by Tests/NaruRDPTests (swift test --filter NaruRDPTests). */
+/* Unit tests of the input safety logic (Sources/NaruEngine/input/naru_input.c): no network.
+ * Run by Tests/NaruEngineTests (swift test --filter NaruEngineTests). */
 #include <stdio.h>
 #include <string.h>
 #include <freerdp/input.h>
 #include "naru_input.h"
-#include "NaruRDPTestCases.h"
+#include "NaruEngineTestCases.h"
 
 static int fails = 0, checks = 0;
 #define CHECK(c) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); } } while (0)

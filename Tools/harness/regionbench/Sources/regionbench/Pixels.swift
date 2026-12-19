@@ -7,7 +7,7 @@
 // catchUpRegion (NARU_REGION_V2=1) and with catchUpReference (=0).
 import CoreVideo
 import Foundation
-import NaruRDP
+import NaruEngine
 @testable import NaruSession
 
 func pixelSequences(_ dumps: [String]) -> [(String, [[naru_rect]])] {

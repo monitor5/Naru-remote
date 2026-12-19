@@ -16,7 +16,7 @@
 //   disconnect                       ends the session while whatever is shared stays shared
 
 import Foundation
-import NaruRDP
+import NaruEngine
 @testable import HostSetupCore
 
 setvbuf(stdout, nil, _IOLBF, 0)

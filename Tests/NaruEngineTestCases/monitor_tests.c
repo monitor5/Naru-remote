@@ -1,9 +1,9 @@
-/* Unit tests for the pure part of Sources/NaruRDP/graphics/naru_monitors.c: validation, truncation to
+/* Unit tests for the pure part of Sources/NaruEngine/graphics/naru_monitors.c: validation, truncation to
  * the server's limits, and the acceptance verdict (multimon.md §6 "Fallback (decision)").
- * Run by Tests/NaruRDPTests (swift test --filter NaruRDPTests).
+ * Run by Tests/NaruEngineTests (swift test --filter NaruEngineTests).
  */
 #include "NaruRDP.h"
-#include "NaruRDPTestCases.h"
+#include "NaruEngineTestCases.h"
 
 /* exported by naru_monitors.c without a header */
 uint32_t naru_monitors_fit(const naru_monitor* in, uint32_t n, uint32_t max_monitors,

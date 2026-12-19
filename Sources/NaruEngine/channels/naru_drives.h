@@ -1,4 +1,4 @@
-/* Private to the NaruRDP target: hooks of naru_drives.c (folder hot-add over rdpdr) that
+/* Private to the NaruEngine target: hooks of naru_drives.c (folder hot-add over rdpdr) that
  * naru_session.c calls. All on the protocol thread except naru_drives_session_free. */
 #ifndef NARU_DRIVES_H
 #define NARU_DRIVES_H

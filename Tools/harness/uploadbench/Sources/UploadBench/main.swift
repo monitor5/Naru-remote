@@ -4,7 +4,7 @@ import Foundation
 import CoreVideo
 import Metal
 import QuartzCore
-import NaruRDP
+import NaruEngine
 @testable import NaruSession
 
 func threadCPU() -> Double {

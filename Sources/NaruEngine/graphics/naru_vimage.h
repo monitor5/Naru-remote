@@ -1,4 +1,4 @@
-/* Private to the NaruRDP target: a plain C bridge to vImage.
+/* Private to the NaruEngine target: a plain C bridge to vImage.
  *
  * Kept apart from FreeRDP/WinPR headers: Accelerate pulls in CoreFoundation, whose COM types
  * (REFIID, S_OK, ...) clash with WinPR's. This header uses standard C types only. */

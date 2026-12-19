@@ -14,9 +14,9 @@ let package = Package(
 
         // C / Objective-C facade over FreeRDP.
         .target(
-            name: "NaruRDP",
+            name: "NaruEngine",
             dependencies: ["FreeRDP"],
-            path: "Sources/NaruRDP",
+            path: "Sources/NaruEngine",
             cSettings: [
                 // the facade is grouped by responsibility; its files include each other by name
                 .headerSearchPath("session"), .headerSearchPath("input"), .headerSearchPath("graphics"),
@@ -55,10 +55,10 @@ let package = Package(
         // Remote PC optimizer: catalog, recommendation, scripts, the check/apply/undo flow.
         .target(name: "NaruHostTuning", dependencies: ["NaruCore"], path: "Sources/NaruHostTuning"),
 
-        // Session layer: Swift wrapper over NaruRDP, Metal view, input, session windows.
+        // Session layer: Swift wrapper over NaruEngine, Metal view, input, session windows.
         .target(
             name: "NaruSession",
-            dependencies: ["NaruRDP", "NaruCore", "NaruHostTuning"],
+            dependencies: ["NaruEngine", "NaruCore", "NaruHostTuning"],
             path: "Sources/NaruSession"
         ),
 
@@ -79,14 +79,14 @@ let package = Package(
         // Headless connection tester: connects, saves a PNG of the first frames, exits.
         .executableTarget(
             name: "naru-probe",
-            dependencies: ["NaruRDP", "NaruCore"],
+            dependencies: ["NaruEngine", "NaruCore"],
             path: "Tools/naru-probe"
         ),
 
         // Test tool: one headless session driven by commands from a FIFO (real-host checks).
         .executableTarget(
             name: "naru-remote",
-            dependencies: ["NaruRDP"],
+            dependencies: ["NaruEngine"],
             path: "Tools/naru-remote"
         ),
 
@@ -112,21 +112,21 @@ let package = Package(
         ),
         // C/ObjC unit tests of the facade (input ring, clipboard converters, monitor validation).
         // The cases are plain C in their own target (they need the facade's internal headers);
-        // NaruRDPTests runs each one as an XCTest.
+        // NaruEngineTests runs each one as an XCTest.
         .target(
-            name: "NaruRDPTestCases",
-            dependencies: ["NaruRDP"],
-            path: "Tests/NaruRDPTestCases",
+            name: "NaruEngineTestCases",
+            dependencies: ["NaruEngine"],
+            path: "Tests/NaruEngineTestCases",
             cSettings: [
-                .headerSearchPath("../../Sources/NaruRDP/session"), .headerSearchPath("../../Sources/NaruRDP/input"),
-                .headerSearchPath("../../Sources/NaruRDP/clipboard"), .headerSearchPath("../../Sources/NaruRDP/graphics"),
+                .headerSearchPath("../../Sources/NaruEngine/session"), .headerSearchPath("../../Sources/NaruEngine/input"),
+                .headerSearchPath("../../Sources/NaruEngine/clipboard"), .headerSearchPath("../../Sources/NaruEngine/graphics"),
                 .unsafeFlags(["-fobjc-arc", "-Wno-deprecated-declarations"]),
             ]
         ),
         .testTarget(
-            name: "NaruRDPTests",
-            dependencies: ["NaruRDPTestCases"],
-            path: "Tests/NaruRDPTests"
+            name: "NaruEngineTests",
+            dependencies: ["NaruEngineTestCases"],
+            path: "Tests/NaruEngineTests"
         ),
     ]
 )

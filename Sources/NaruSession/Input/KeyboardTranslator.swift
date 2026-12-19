@@ -1,6 +1,6 @@
 import Foundation
 import NaruCore
-import NaruRDP
+import NaruEngine
 
 /// Pure, UI-free translator from Mac key events to RDP keyboard input.
 /// One instance per session view. Main thread only.

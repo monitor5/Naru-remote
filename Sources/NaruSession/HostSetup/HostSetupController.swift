@@ -10,7 +10,7 @@
 import AppKit
 import NaruCore
 import NaruHostTuning
-import NaruRDP
+import NaruEngine
 
 @MainActor
 final class HostSetupController: NSObject, HostInputTarget, HostTuningRuntimeHost, NSWindowDelegate {

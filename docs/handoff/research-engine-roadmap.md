@@ -414,7 +414,7 @@
   3. 무음이면 `freerdp_set_last_error_if_not(CONNECT_TRANSPORT_FAILED)`를 설정하고 전송 소켓을 shutdown한다(fd 접근 방법은 WP2와 공유). 그러면 `freerdp_check_event_handles`가 실패하고 기존 재연결 경로를 탄다.
   4. heartbeat 없는 서버에서는 8 s 무음일 때 먼저 1회 "찔러 보기" PDU(Refresh Rect 1px)를 보내고, 다시 4 s 무음이면 끊는다.
   5. 통계·HUD에 `liveness_ms`(마지막 수신 후 경과)를 추가한다.
-- 손댈 곳: `Sources/NaruRDP/naru_session.c`, `naru_stats.c`, `naru_internal.h`, `include/NaruRDP.h`(필드 추가는 append-only 규칙).
+- 손댈 곳: `Sources/NaruEngine/naru_session.c`, `naru_stats.c`, `naru_internal.h`, `include/NaruRDP.h`(필드 추가는 append-only 규칙).
 - 검증:
   - 로컬: `stall-test.sh tcponly-stall-forever tcp-only 45 6 0 0` → reconnecting ≤ 16 s(6+10)
   - 오탐 시험: 1 fps 서버(35220 같은 것)로 10 min 유휴 → 재연결 0회

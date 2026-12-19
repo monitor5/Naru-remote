@@ -215,7 +215,7 @@ CUPS (discovered printers).
 Note: FreeRDP adds a "fake" rdpsnd whenever rdpdr is loaded, even in "remote" or "off" mode. This is
 harmless.
 
-## Requests (C facade / session layer; I did not edit Sources/NaruRDP or Sources/NaruSession)
+## Requests (C facade / session layer; I did not edit Sources/NaruEngine or Sources/NaruSession)
 1. **Swap the live engine with 0005 before shipping the external-drives toggle.** Until then hide the
    toggle: with upstream FreeRDP, `/drive:hotplug,*` shares `/`.
 2. **Missing shared folders at connect (session layer):** before connecting, call

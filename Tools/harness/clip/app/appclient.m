@@ -1,4 +1,4 @@
-// appclient: test client that links the real NaruRDP module, runs an NSApplication run loop
+// appclient: test client that links the real NaruEngine module, runs an NSApplication run loop
 // and drives the clipboard exactly like the Swift session layer does
 // (Sources/NaruSession/SessionWindowController.swift, "MARK: - clipboard"):
 //   * every session remembers lastChangeCount = pasteboard.changeCount when it is created;

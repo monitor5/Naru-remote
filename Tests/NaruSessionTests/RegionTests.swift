@@ -1,4 +1,4 @@
-import NaruRDP
+import NaruEngine
 import XCTest
 @testable import NaruSession
 

@@ -12,15 +12,15 @@ let package = Package(
     platforms: [.macOS(.v14)],
     targets: [
         .binaryTarget(name: "FreeRDP", path: "Frameworks/FreeRDP.xcframework"),
-        .target(name: "NaruRDP", dependencies: ["FreeRDP"], path: "Sources/NaruRDP",
+        .target(name: "NaruEngine", dependencies: ["FreeRDP"], path: "Sources/NaruEngine",
                 cSettings: [.headerSearchPath("session"), .headerSearchPath("input"), .headerSearchPath("graphics"), .headerSearchPath("clipboard"), .headerSearchPath("channels"), .unsafeFlags(["-Wno-deprecated-declarations", "-fobjc-arc"])],
                 linkerSettings: ["z","cups"].map { .linkedLibrary($0) } + fw.map { .linkedFramework($0) }),
         .target(name: "NaruCore", path: "Sources/NaruCore"),
         .target(name: "NaruHostTuning", dependencies: ["NaruCore"], path: "Sources/NaruHostTuning"),
-        .target(name: "NaruSession", dependencies: ["NaruRDP", "NaruCore", "NaruHostTuning"], path: "Sources/NaruSession"),
-        .target(name: "HDRFeed", dependencies: ["NaruRDP", "FreeRDP"], path: "Sources/HDRFeed",
-                cSettings: [.unsafeFlags(["-Wno-deprecated-declarations", "-I", here + "/Sources/NaruRDP/include"]
-                    + ["session", "input", "graphics", "clipboard", "channels"].flatMap { ["-I", here + "/Sources/NaruRDP/" + $0] })]),
-        .executableTarget(name: "HDRPresent", dependencies: ["NaruSession", "NaruCore", "NaruRDP", "HDRFeed"], path: "Sources/HDRPresent"),
+        .target(name: "NaruSession", dependencies: ["NaruEngine", "NaruCore", "NaruHostTuning"], path: "Sources/NaruSession"),
+        .target(name: "HDRFeed", dependencies: ["NaruEngine", "FreeRDP"], path: "Sources/HDRFeed",
+                cSettings: [.unsafeFlags(["-Wno-deprecated-declarations", "-I", here + "/Sources/NaruEngine/include"]
+                    + ["session", "input", "graphics", "clipboard", "channels"].flatMap { ["-I", here + "/Sources/NaruEngine/" + $0] })]),
+        .executableTarget(name: "HDRPresent", dependencies: ["NaruSession", "NaruCore", "NaruEngine", "HDRFeed"], path: "Sources/HDRPresent"),
     ]
 )

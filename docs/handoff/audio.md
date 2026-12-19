@@ -8,7 +8,7 @@ real Windows 11 host. `Frameworks/` and `Sources/` NOT touched (orchestrator swa
 |---|---|
 | Engine patch | `patches/0008-audiotoolbox-aac.patch` (README section added). 0007 was taken by disp-monitor-count. |
 | Staged engine (0001, 0003–0008) | `build/xcframework-audio/FreeRDP.xcframework` (built with the unmodified `scripts/build-freerdp.sh`, build dir `build/freerdp-audio`) |
-| HUD "Audio" row (optional) | engine: `build/audio-tests/stats/0009-audio-format-event.patch` (new PubSub event `AudioFormatChanged`, raised by rdpsnd and audin; defines `FREERDP_HAVE_AUDIO_FORMAT_EVENT`). facade: `build/audio-tests/stats/naru-facade-audio-stats.diff` (against `Sources/NaruRDP`, guarded by that macro so it also builds on engines without 0009). Tested: HUD string `AAC 96 kbit/s 44.1 kHz stereo`, switches to `AAC 64 kbit/s …` on a bit-rate change, `PCM 48.0 kHz stereo` on a PCM server. |
+| HUD "Audio" row (optional) | engine: `build/audio-tests/stats/0009-audio-format-event.patch` (new PubSub event `AudioFormatChanged`, raised by rdpsnd and audin; defines `FREERDP_HAVE_AUDIO_FORMAT_EVENT`). facade: `build/audio-tests/stats/naru-facade-audio-stats.diff` (against `Sources/NaruEngine`, guarded by that macro so it also builds on engines without 0009). Tested: HUD string `AAC 96 kbit/s 44.1 kHz stereo`, switches to `AAC 64 kbit/s …` on a bit-rate change, `PCM 48.0 kHz stereo` on a PCM server. |
 | Test bench | `build/audio-tests/` — see "Reproduce" |
 
 ## What real Windows does (measured on the user's Windows 11 host, build 10.0.26300)

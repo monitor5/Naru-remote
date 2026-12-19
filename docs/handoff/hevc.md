@@ -73,7 +73,7 @@ prefix, as Windows sends it.
 
 - Not a FreeRDP patch. FreeRDP exports `freerdp_set_image_scaling_function()` (color.c); once a
   function is registered `freerdp_image_scaling_supported()` is TRUE and rdpgfx offers the 10.7+/11.x
-  capsets. `Sources/NaruRDP/naru_image_scale.c` implements the scaler (same-size = FreeRDP's own
+  capsets. `Sources/NaruEngine/naru_image_scale.c` implements the scaler (same-size = FreeRDP's own
   copy; else vImage Lanczos via `naru_vimage.c`, kept apart because Accelerate's headers clash with
   WinPR's) and `naru_register_image_scaler()` is called from `naru_global_init()` in naru_session.c
   (already wired, before any session). Unit test `harness/scaler_test.c`: 0 failures under ASan.

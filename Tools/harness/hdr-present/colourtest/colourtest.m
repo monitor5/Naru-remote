@@ -1576,7 +1576,7 @@ static void run_edge(UINT32 w, UINT32 h)
 }
 
 #if defined(NARU_FACADE_TEST)
-/* The facade (Sources/NaruRDP/naru_colour.c, linked in) with a fake RDPGFX surface around a real
+/* The facade (Sources/NaruEngine/naru_colour.c, linked in) with a fake RDPGFX surface around a real
  * decoder context: colour info, HDR plane production / placement / freeing. */
 static gdiGfxSurface* g_fake_surface;
 static void* fake_get_surface(RdpgfxClientContext* ctx, UINT16 id)
