@@ -39,15 +39,3 @@ extension RDPSession {
         return text
     }
 }
-
-extension SessionWindowController {
-    /// The engine's reconnect statuses (naru_liveness.c), localized; nil for other texts.
-    static func livenessStatusText(_ status: String) -> String? {
-        if status.hasPrefix("Waiting for the network") { return L10n.waitingForNetwork }
-        if let r = status.range(of: "Reconnecting — attempt "),
-           let n = Int(status[r.upperBound...].prefix { $0.isNumber }) { return L10n.reconnectAttempt(n) }
-        if let r = status.range(of: "Reconnecting — next attempt in "),
-           let n = Int(status[r.upperBound...].prefix { $0.isNumber }) { return L10n.reconnectNextAttempt(n) }
-        return nil
-    }
-}

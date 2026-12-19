@@ -1042,16 +1042,19 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
 
     /// The reconnecting card's text: the engine's status, translated where it is known.
     private func reconnectStatusText() -> String {
-        if let seconds = Self.stormRetrySeconds(lastStatus) { return L10n.unstableRetry(seconds) }
+        if let seconds = DisconnectPolicy.stormRetrySeconds(lastStatus) { return L10n.unstableRetry(seconds) }
         if isUnstable { return L10n.unstableReconnecting }
         return Self.livenessStatusText(lastStatus) ?? lastStatus
     }
 
-    /// "… retrying in N s" from the engine's reconnect-storm guard.
-    static func stormRetrySeconds(_ status: String) -> Int? {
-        guard status.hasPrefix("The connection was closed again right after reconnecting"),
-              let r = status.range(of: "retrying in ") else { return nil }
-        return Int(status[r.upperBound...].prefix { $0.isNumber })
+    /// The engine's reconnect statuses (naru_liveness.c), localized; nil for other texts.
+    static func livenessStatusText(_ status: String) -> String? {
+        switch DisconnectPolicy.livenessStatus(status) {
+        case .waitingForNetwork: return L10n.waitingForNetwork
+        case .attempt(let n): return L10n.reconnectAttempt(n)
+        case .nextAttempt(let seconds): return L10n.reconnectNextAttempt(seconds)
+        case nil: return nil
+        }
     }
 
     private func didDisconnect(_ reason: DisconnectReason?) {
@@ -1068,7 +1071,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
         session?.close()
         session = nil
 
-        if reason?.byUser == true || Self.isRemoteSignOut(reason) {
+        if reason?.byUser == true || DisconnectPolicy.isRemoteSignOut(reason) {
             // The user ended it (here, or by signing out on the remote computer): no overlay.
             closeSession()
             return
@@ -1264,14 +1267,6 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
 
     // MARK: - reasons
 
-    /// The server ended the session because the user signed out / was logged off
-    /// (ERRINFO_RPC_INITIATED_LOGOFF 0x2, ERRINFO_LOGOFF_BY_USER 0xC). Errors and "another user
-    /// connected" (0x5) keep the Reconnect overlay.
-    static func isRemoteSignOut(_ reason: DisconnectReason?) -> Bool {
-        guard let r = reason else { return false }
-        return r.errorInfo == 0x2 || r.errorInfo == 0xC
-    }
-
     /// Test hook: delivers a disconnect as if the engine had reported it.
     func simulateDisconnectForTest(errorInfo: UInt32) {
         guard let s = session else { return }
@@ -1288,59 +1283,31 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
     }
 
     private func describe(_ reason: DisconnectReason?) -> ReasonText {
-        guard let r = reason else {
-            return ReasonText(title: L10n.connectionLostTitle, message: L10n.connectionLostMessage, detail: "")
-        }
-        var detailParts: [String] = []
-        if !r.errorText.isEmpty { detailParts.append(r.errorText) }
-        if !r.infoText.isEmpty, r.infoText != r.errorText { detailParts.append(r.infoText) }
-        if !r.errorName.isEmpty { detailParts.append(r.errorName) }
-        let detail = detailParts.isEmpty ? "" : L10n.technicalDetail(detailParts.joined(separator: " — "))
-        let name = r.errorName.uppercased()
+        let kind = DisconnectPolicy.kind(reason, hasConnectedOnce: hasConnectedOnce)
+        let detail = DisconnectPolicy.detail(reason).map(L10n.technicalDetail) ?? ""
+        let (title, message) = Self.reasonStrings(kind, address: profile.address)
+        return ReasonText(title: title, message: message, detail: detail, isAuthFailure: kind.isAuthFailure)
+    }
 
-        if r.unstable {
-            return ReasonText(title: L10n.unstableTitle, message: L10n.unstableMessage, detail: detail)
+    /// The disconnected card's title and message for a `DisconnectPolicy.Kind`.
+    static func reasonStrings(_ kind: DisconnectPolicy.Kind, address: String) -> (title: String, message: String) {
+        switch kind {
+        case .unstable: return (L10n.unstableTitle, L10n.unstableMessage)
+        case .otherUser: return (L10n.otherUserTitle, L10n.otherUserMessage)
+        case .loggedOff: return (L10n.loggedOffTitle, L10n.loggedOffMessage)
+        case .adminDisconnect: return (L10n.adminDisconnectTitle, L10n.adminDisconnectMessage)
+        case .idle: return (L10n.idleTitle, L10n.idleMessage)
+        case .serverDenied: return (L10n.serverDeniedTitle, L10n.serverDeniedMessage)
+        case .authFailed: return (L10n.authFailedTitle, L10n.authFailedMessage)
+        case .passwordExpired: return (L10n.authFailedTitle, L10n.passwordExpiredMessage)
+        case .accessDenied: return (L10n.authFailedTitle, L10n.accessDeniedMessage)
+        case .dns: return (L10n.networkTitle, L10n.dnsMessage)
+        case .tls: return (L10n.networkTitle, L10n.tlsMessage)
+        case .booting: return (L10n.networkTitle, L10n.bootingMessage)
+        case .network: return (L10n.networkTitle, L10n.networkMessage(address))
+        case .connectionLost: return (L10n.connectionLostTitle, L10n.connectionLostMessage)
+        case .generic: return (L10n.genericTitle, L10n.connectionLostMessage)
         }
-        // Server-side reasons (ERRINFO_*) first: they are the most specific.
-        switch r.errorInfo {
-        case 0x5: return ReasonText(title: L10n.otherUserTitle, message: L10n.otherUserMessage, detail: detail)
-        case 0x2, 0xC: return ReasonText(title: L10n.loggedOffTitle, message: L10n.loggedOffMessage, detail: detail)
-        case 0x1, 0xB: return ReasonText(title: L10n.adminDisconnectTitle, message: L10n.adminDisconnectMessage, detail: detail)
-        case 0x3, 0x4: return ReasonText(title: L10n.idleTitle, message: L10n.idleMessage, detail: detail)
-        case 0x7, 0x9: return ReasonText(title: L10n.serverDeniedTitle, message: L10n.serverDeniedMessage, detail: detail)
-        default: break
-        }
-        if name.contains("AUTHENTICATION_FAILED") || name.contains("LOGON_FAILURE")
-            || name.contains("WRONG_PASSWORD") || name.contains("NO_SUCH_USER") || name.contains("LOGON_TYPE") {
-            return ReasonText(title: L10n.authFailedTitle, message: L10n.authFailedMessage, detail: detail,
-                              isAuthFailure: true)
-        }
-        if name.contains("PASSWORD_EXPIRED") || name.contains("PASSWORD_MUST_CHANGE")
-            || name.contains("PASSWORD_CERTAINLY_EXPIRED") {
-            return ReasonText(title: L10n.authFailedTitle, message: L10n.passwordExpiredMessage, detail: detail,
-                              isAuthFailure: true)
-        }
-        if name.contains("ACCESS_DENIED") || name.contains("ACCOUNT_") || name.contains("INSUFFICIENT_PRIVILEGES") {
-            return ReasonText(title: L10n.authFailedTitle, message: L10n.accessDeniedMessage, detail: detail,
-                              isAuthFailure: name.contains("ACCOUNT_"))
-        }
-        if name.contains("DNS") {
-            return ReasonText(title: L10n.networkTitle, message: L10n.dnsMessage, detail: detail)
-        }
-        if name.contains("TLS") || name.contains("SECURITY_NEGO") {
-            return ReasonText(title: L10n.networkTitle, message: L10n.tlsMessage, detail: detail)
-        }
-        if name.contains("TARGET_BOOTING") {
-            return ReasonText(title: L10n.networkTitle, message: L10n.bootingMessage, detail: detail)
-        }
-        if name.contains("CONNECT_FAILED") || name.contains("TRANSPORT") || name.contains("CONNECT_UNDEFINED")
-            || name.contains("CONNECT") {
-            return ReasonText(title: L10n.networkTitle, message: L10n.networkMessage(profile.address), detail: detail)
-        }
-        if hasConnectedOnce {
-            return ReasonText(title: L10n.connectionLostTitle, message: L10n.connectionLostMessage, detail: detail)
-        }
-        return ReasonText(title: L10n.genericTitle, message: L10n.connectionLostMessage, detail: detail)
     }
 
     // MARK: - colour / HDR presentation (hdr.md §3.3)
