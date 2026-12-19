@@ -74,6 +74,8 @@ public final class MetalRenderer: FrameSink, @unchecked Sendable {
     let linearSampler: MTLSamplerState
     let passDescriptor = MTLRenderPassDescriptor()
 
+    /// Runs deferred-upload flushes off the Metal completion thread (Renderer+Upload).
+    let deferredFlushQueue = DispatchQueue(label: "naru.render.deferred-flush", qos: .userInteractive)
     let mutex: UnsafeMutablePointer<pthread_mutex_t>
     let cond: UnsafeMutablePointer<pthread_cond_t>
 
@@ -121,6 +123,14 @@ public final class MetalRenderer: FrameSink, @unchecked Sendable {
     var uploadDeferred: UInt64 = 0
     /// Tests: count of buffer writes that happened while the GPU held the buffer (must be 0).
     var uploadInFlightWrites: UInt64 = 0
+    /// The desktop whose last upload was deferred and staged (`deferFlush`): flushed by the GPU
+    /// completion that frees its back buffer (`releaseInFlight`), unless an upload comes first.
+    var deferredFlushTarget: Desktop?
+    /// Deferred uploads flushed (diagnostics / tests).
+    var deferredFlushes: UInt64 = 0
+    /// Deferred uploads are flushed once the GPU releases the buffer (`NARU_DEFER_FLUSH=0`: the
+    /// old behaviour, they wait for the next upload). Tests may change it.
+    nonisolated(unsafe) static var deferFlush = ProcessInfo.processInfo.environment["NARU_DEFER_FLUSH"] != "0"
     /// Beyond this many pending stale rectangles a buffer is refreshed as a whole.
     static let maxStaleRects = 64
 

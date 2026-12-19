@@ -154,7 +154,7 @@ struct InterpolationScheduler {
         lastArrival = t
         let minStep = displayInterval * 0.5
         if phases.isEmpty {
-            let time = max(t, lastRealTime >= 0 ? lastRealTime + minStep : t)
+            let time = max(t, earliestReal(arrival: t))
             append(Item(id: newID(), seq: seq, kind: .real, time: time, slot: slot, ready: true))
             lastRealTime = time
             currentMultiplier = 1
@@ -166,7 +166,8 @@ struct InterpolationScheduler {
         let phiMin = phases.first ?? 0.5
         let delay = (1 - phiMin) * ref + processingEstimate + pickLead
         var realTime = t + delay
-        if lastRealTime >= 0 { realTime = max(realTime, lastRealTime + minStep) }
+        let earliestRealTime = earliestReal(arrival: t)
+        if lastRealTime >= 0 { realTime = max(realTime, earliestRealTime) }
         // Place generated frames on the fastest view's vsync grid between the two real frames
         // (irregular cadence, non-integer ratios like 24 → 60), on a 1/8 phase grid; drop any
         // that could not be ready before the view picks it.
@@ -176,9 +177,15 @@ struct InterpolationScheduler {
             // The real frame lands on a vsync anyway: put it on the nearest one, so generated
             // frames sit whole refreshes before it (steady 30 → 60 gives exactly phase 0.5).
             let snapped = anchor + ((realTime - anchor) / r).rounded() * r
-            if lastRealTime < 0 || snapped >= lastRealTime + minStep { realTime = snapped }
+            if lastRealTime < 0 || snapped >= earliestRealTime - 1e-9 { realTime = snapped }
             let start = realTime - gap
             var k = ((start + r * 0.5 - anchor) / r).rounded(.up)
+            // Never on (or before) the previous real frame's own vsync: at non-integer ratios
+            // (24 -> 60: real frames 2 or 3 refreshes apart, pairs 2.5) the pair's first tick can
+            // be that vsync, and the generated frame would take the real frame's place there.
+            if lastRealTime >= 0 {
+                k = max(k, ((lastRealTime + r * 0.5 - anchor) / r).rounded(.up))
+            }
             var grid: [Double] = []
             while anchor + k * r < realTime - r * 0.5 {
                 let exact = (anchor + k * r - start) / gap
@@ -204,12 +211,15 @@ struct InterpolationScheduler {
         }
         let earliest = t + processingEstimate + pickLead - r * 0.5
         phases = phases.filter { realTime - (1 - $0) * gap >= earliest }
+        // Generated frames only fill the refreshes between two real frames (with or without a
+        // vsync grid): none within half a refresh of the previous real frame.
+        if lastRealTime >= 0 { phases = phases.filter { realTime - (1 - $0) * gap >= lastRealTime + minStep } }
         // Hard cap on the real frame's delay: if the plan needs more, give up the pair (the real
         // frame is shown at once); generated frames are never allowed to hold a real one back.
         if realTime - t > tuning.maxRealFrameDelay { phases = [] }
         if phases.isEmpty {
             // Nothing reachable: show as is, without the delay.
-            let time = max(t, lastRealTime >= 0 ? lastRealTime + minStep : t)
+            let time = max(t, earliestReal(arrival: t))
             append(Item(id: newID(), seq: seq, kind: .real, time: time, slot: slot, ready: true))
             lastRealTime = time
             currentMultiplier = 1
@@ -227,6 +237,18 @@ struct InterpolationScheduler {
         currentMultiplier = phases.count + 1
         currentDelay = realTime - t
         return Plan(phases: phases, displayTimes: times, realTime: realTime, delay: realTime - t)
+    }
+
+    /// The earliest present time of the next real frame (arrived at `t`). While the source is
+    /// slower than the display, its own vsync after the previous real frame: a frame that is not
+    /// interpolated (busy, tiny change) right behind a delayed one would otherwise land on that
+    /// frame's vsync and hide it. A source at or above the display rate (or a burst that would
+    /// queue past `maxRealFrameDelay`) keeps the half-refresh step: frames are dropped, never queued.
+    private func earliestReal(arrival t: Double) -> Double {
+        guard lastRealTime >= 0 else { return t }
+        let own = lastRealTime + displayInterval
+        if medianInterval >= displayInterval * 1.5, own - t <= tuning.maxRealFrameDelay { return own }
+        return lastRealTime + displayInterval * 0.5
     }
 
     /// The pair's generated frames will not come (scene cut, error): drop them.
@@ -260,6 +282,16 @@ struct InterpolationScheduler {
             if case .generated = it.kind, !it.shown, it.time < target - refreshInterval * 0.5 { continue }
             if let b = best, items[b].time > it.time { continue }
             best = i
+        }
+        // A real frame due on this vsync that no view has shown yet wins over a later generated
+        // frame in the same window (the plan keeps them apart; this guards the rule): real frames
+        // never lose to generated ones. The generated one then missed its slot and is skipped.
+        if let b = best, items[b].kind != .real, !items[b].shown {
+            let lo = target - refreshInterval * 0.5
+            if let r = items.indices.last(where: { items[$0].kind == .real && items[$0].ready && !items[$0].shown
+                && items[$0].time >= lo && items[$0].time <= horizon && items[$0].time < items[b].time }) {
+                best = r
+            }
         }
         // Pending (not yet ready) generated frames still due later keep the link alive too.
         if !future { future = items.contains { !$0.ready && $0.time > target - refreshInterval } }
@@ -310,6 +342,9 @@ struct InterpolationScheduler {
 
     /// Real frames scheduled but not yet due (their slot must not be overwritten).
     func pendingSeqs() -> [UInt64] { items.compactMap { $0.kind == .real ? $0.seq : nil } }
+
+    /// Tests: adds an item as is.
+    mutating func injectForTest(_ it: Item) { append(it) }
 
     private mutating func newID() -> UInt64 { defer { nextID &+= 1 }; return nextID }
     private mutating func append(_ it: Item) {

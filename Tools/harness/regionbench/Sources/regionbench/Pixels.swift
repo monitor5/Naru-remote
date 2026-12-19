@@ -62,6 +62,13 @@ func pixelSequences(_ dumps: [String]) -> [(String, [[DirtyRect]])] {
     return out
 }
 
+/// Forced in-flight replay (deferred-upload flush, architecture.md §6 bug 6): every `holdEvery`
+/// frames a simulated draw holds the shown buffer across two uploads, so the second one finds its
+/// back buffer in flight and is deferred; the hold is then released through the GPU-completion
+/// path and nothing else is uploaded until the flush has published the deferred frame. 0: off.
+nonisolated(unsafe) var holdEvery = 0
+nonisolated(unsafe) var holdStats = (deferred: UInt64(0), flushed: UInt64(0), inFlightWrites: UInt64(0), waitMs: [Double]())
+
 /// Returns (frames, differing pixels summed over all frames, final buffer checksum).
 func replay(_ frames: [[DirtyRect]], v2: Bool, seed: UInt64) -> (Int, Int, UInt64) {
     MetalRenderer.regionV2 = v2
@@ -77,7 +84,15 @@ func replay(_ frames: [[DirtyRect]], v2: Bool, seed: UInt64) -> (Int, Int, UInt6
     let token = r.setFramebuffer(owner: owner, pixels: fb, width: w, height: h, stride: stride)
     var bad = 0
     var sum: UInt64 = 0
-    for f in frames {
+    var held: MetalRenderer.Slot?
+    for (i, f) in frames.enumerated() {
+        if holdEvery > 0, i % holdEvery == 0, held == nil {
+            pthread_mutex_lock(r.mutex)
+            let d = r.desktop!
+            held = d.regions[0].slots[d.front]
+            held!.inFlight += 1
+            pthread_mutex_unlock(r.mutex)
+        }
         for q in f {
             let v = UInt8(truncatingIfNeeded: g.next())
             for y in Int(q.y)..<Int(q.y + q.h) {
@@ -85,7 +100,26 @@ func replay(_ frames: [[DirtyRect]], v2: Bool, seed: UInt64) -> (Int, Int, UInt6
                 for x in Int(q.x)..<Int(q.x + q.w) { row[x * 4] = v; row[x * 4 + 1] = UInt8(truncatingIfNeeded: x); row[x * 4 + 2] = UInt8(truncatingIfNeeded: y); row[x * 4 + 3] = 255 }
             }
         }
+        let deferred0 = r.uploadWaitStats().deferred
         f.withUnsafeBufferPointer { r.upload(token: token, base: fb, stride: stride, rects: $0.baseAddress!, count: f.count) }
+        if let h = held, i % holdEvery == 1 {
+            // this upload was deferred: the GPU lets go, the server stays quiet until the flush
+            let wasDeferred = r.uploadWaitStats().deferred > deferred0
+            pthread_mutex_lock(r.mutex); let flushed0 = r.deferredFlushes; pthread_mutex_unlock(r.mutex)
+            let t0 = DispatchTime.now().uptimeNanoseconds
+            r.releaseInFlight(h)
+            held = nil
+            if wasDeferred {
+                holdStats.deferred += 1
+                while true {
+                    pthread_mutex_lock(r.mutex); let fl = r.deferredFlushes; pthread_mutex_unlock(r.mutex)
+                    if fl > flushed0 { holdStats.flushed += 1; break }
+                    if DispatchTime.now().uptimeNanoseconds - t0 > 1_000_000_000 { break }   // not flushed: counted as differing px below
+                    usleep(100)
+                }
+                holdStats.waitMs.append(Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e6)
+            }
+        }
         guard let cur = r.frameHistory()?.current else { print("no frame"); exit(1) }
         let pb = cur.pixelBuffer
         CVPixelBufferLockBaseAddress(pb, .readOnly)
@@ -101,6 +135,8 @@ func replay(_ frames: [[DirtyRect]], v2: Bool, seed: UInt64) -> (Int, Int, UInt6
         }
         CVPixelBufferUnlockBaseAddress(pb, .readOnly)
     }
+    if let h = held { r.releaseInFlight(h) }
+    holdStats.inFlightWrites += r.uploadWaitStats().inFlightWrites
     return (frames.count, bad, sum)
 }
 
@@ -113,5 +149,19 @@ func runPixels(_ dumps: [String]) {
         print(name.padding(toLength: 40, withPad: " ", startingAt: 0)
               + " frames \(a.0)  differing px: V2=1 \(a.1)  V2=0 \(b.1)  buffers equal: \(a.2 == b.2)")
     }
+    // The same sequences with a simulated draw holding the shown buffer every 5th frame.
+    holdEvery = 5
+    for (name, frames) in pixelSequences(dumps) where !frames.isEmpty {
+        holdStats = (0, 0, 0, [])
+        let a = replay(frames, v2: true, seed: 99)
+        let ok = a.1 == 0 && holdStats.deferred > 0 && holdStats.flushed == holdStats.deferred && holdStats.inFlightWrites == 0
+        if !ok { allZero = false }
+        let w = holdStats.waitMs.sorted()
+        print(("held " + name).padding(toLength: 40, withPad: " ", startingAt: 0)
+              + " frames \(a.0)  differing px: \(a.1)  deferred \(holdStats.deferred) flushed \(holdStats.flushed)"
+              + String(format: " (release→flush p50 %.2f ms max %.2f)", w.isEmpty ? 0 : w[w.count / 2], w.last ?? 0)
+              + "  inFlightWrites \(holdStats.inFlightWrites)")
+    }
+    holdEvery = 0
     print(allZero ? "PIXELS OK" : "PIXELS MISMATCH")
 }

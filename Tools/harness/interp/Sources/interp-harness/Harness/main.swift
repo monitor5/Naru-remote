@@ -275,15 +275,21 @@ func timing(w: Int, h: Int, scenario: Scenario, fps: Double, hz: Double, mode: I
     let ivN = max(1, ivHist.values.reduce(0, +))
     let ivText = ivHist.sorted { $0.key < $1.key }.map { "\($0.key):\(Int((Double($0.value) * 100 / Double(ivN)).rounded()))%" }.joined(separator: " ")
     let lateText = lateHist.sorted { $0.key < $1.key }.map { "\($0.key):\($0.value)" }.joined(separator: " ")
+    // Real frames that reached the glass: each real frame due before the last pull must be shown
+    // under its own seq at least once (a generated frame never takes its place).
+    let lastTarget = shown.last?.target ?? 0
+    let realShownSeqs = Set(shown.filter { $0.phase == nil }.map(\.seq))
+    let realDue = plan.filter { $0.value < lastTarget - 1 / hz }.map(\.key)
+    let realMissed = realDue.filter { !realShownSeqs.contains($0) }.count
     let changes = shown.filter(\.isNew).count
     let outFPS = Double(changes) / seconds
     let genShownByTimeline = Set(shown.filter { $0.phase != nil }.map { "\($0.seq)-\($0.phase!)" }).count
     let made = s.generatedFrames > 0 ? Double(genShownByTimeline) / Double(s.generatedFrames) * 100 : 0
     let skipped = InterpSkipReason.allCases.filter { s.skipped($0) > 0 }.map { "\($0.label):\(s.skipped($0))" }.joined(separator: ",")
-    let line = String(format: "%-13@ %4dx%-4d src %4.1f→%3.0fHz %-5@ | srcfps %5.1f out %5.1f fps | pairs %3d (transl %d) gen %4d shown %4d (%5.1f%% made slot) | proc %5.2f ms (model %5.2f) %@ s=%.2f | latency avg %5.1f p50 %5.1f p95 %5.1f ms | real vs plan (refr) %@ | intervals (refr) %@ | cpu %4.0f%% | mem +%4.0f MB | %@",
+    let line = String(format: "%-13@ %4dx%-4d src %4.1f→%3.0fHz %-5@ | srcfps %5.1f out %5.1f fps | pairs %3d (transl %d) gen %4d shown %4d (%5.1f%% made slot) | proc %5.2f ms (model %5.2f) %@ s=%.2f | latency avg %5.1f p50 %5.1f p95 %5.1f ms | real vs plan (refr) %@ | intervals (refr) %@ | real shown %d/%d | cpu %4.0f%% | mem +%4.0f MB | %@",
                       scenario.rawValue, w, h, fps, hz, "\(mode)", s.sourceFPS, outFPS, Int(s.pairsInterpolated), Int(s.translatedPairs),
                       Int(s.generatedFrames), genShownByTimeline, made, s.avgProcessingMs, s.avgModelMs,
-                      "\(s.processingWidth)x\(s.processingHeight)", s.processingScale, avgLat, p50, p95, lateText, ivText, cpu, max(0, memPeak - mem0), skipped)
+                      "\(s.processingWidth)x\(s.processingHeight)", s.processingScale, avgLat, p50, p95, lateText, ivText, realDue.count - realMissed, realDue.count, cpu, max(0, memPeak - mem0), skipped)
     if !quiet { print(line) }
     interp.shutdown()
     return line

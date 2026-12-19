@@ -535,43 +535,99 @@ final class InterpolationSchedulerTests: XCTestCase {
         XCTAssertGreaterThan(f.s.shownGenerated, 50)
     }
 
-    /// 24 → 60 end to end: real frames are snapped to vsyncs 2 or 3 refreshes apart while the pair's
-    /// span is 2.5 refreshes, so a pair's first tick can be the previous real frame's own vsync.
-    /// The pull then shows the newer generated frame there and that real frame never reaches the glass.
-    func testRealFramesAreShownAt24To60() throws {
-        let r = 1.0 / 60, anchor = 0.0
-        var f = Feed(s: makeSched(.fixed(4), hz: 60, lead: r, anchor: anchor))
+    /// End to end at a steady source rate: every real frame that is due reaches the glass, and
+    /// generated frames only fill the vsyncs between two real ones (none planned on a real frame's
+    /// own vsync, none ever picked over a real frame due on the same vsync).
+    private struct EndToEnd {
+        var due = 0, missed = 0, generatedShown: UInt64 = 0, generatedPlanned = 0
+        var generatedOnRealTick = 0, generatedBeatReal = 0
+    }
+
+    /// `busyEvery`: every n-th pair is not interpolated (the owner skipped it: busy, tiny change):
+    /// its real frame is scheduled at once, right behind a delayed one.
+    private func runEndToEnd(fps: Double, hz: Double, mode: InterpolationMode, seconds: Double = 3,
+                             anchor: Double = 0, busyEvery: Int = 0) -> EndToEnd {
+        let r = 1.0 / hz
+        var f = Feed(s: makeSched(mode, hz: hz, lead: r, anchor: anchor))
         var next = 0.0, idx = 0, step = 0
-        var target = 0.0
+        // The view pulls on the same vsync grid the scheduler is anchored to (arrivals are not).
+        var target = anchor
         var realScheduled = Set<UInt64>(), realShown = Set<UInt64>()
-        var lastSeqAt = 0.0
         var allTimes: [UInt64: (real: Bool, time: Double)] = [:]
-        while target < 3.0 {
+        var out = EndToEnd()
+        while target < seconds {
             while next <= target - r + 1e-9 {
-                let res = f.frame(at: next); f.readyAll()
-                for it in f.s.items where it.seq == res.seq { allTimes[it.id] = (it.kind == .real, it.time) }
-                if let real = f.s.items.last(where: { $0.seq == res.seq && $0.kind == .real }) { realScheduled.insert(real.id); lastSeqAt = real.time }
-                idx += 1; next = Double(idx) / 24
+                let busy = busyEvery > 0 && idx > 0 && idx % busyEvery == 0
+                let res = f.frame(at: next, phasesOverride: busy ? [] : nil); f.readyAll()
+                for it in f.s.items where it.seq == res.seq {
+                    allTimes[it.id] = (it.kind == .real, it.time)
+                    if it.kind != .real { out.generatedPlanned += 1 }
+                }
+                if let real = f.s.items.last(where: { $0.seq == res.seq && $0.kind == .real }) { realScheduled.insert(real.id) }
+                idx += 1; next = Double(idx) / fps
             }
-            if let it = f.s.pick(target: target, refreshInterval: r).item, it.kind == .real { realShown.insert(it.id) }
+            // A real frame due on this vsync that has not been shown yet.
+            let dueReal = f.s.items.contains { $0.kind == .real && !$0.shown && $0.ready
+                && $0.time >= target - r / 2 && $0.time <= target + r / 2 }
+            if let it = f.s.pick(target: target, refreshInterval: r).item {
+                if it.kind == .real { realShown.insert(it.id) } else if dueReal { out.generatedBeatReal += 1 }
+            }
             _ = f.s.prune(keepAfter: target - r)
-            step += 1; target = Double(step) * r
+            step += 1; target = anchor + Double(step) * r
         }
         // The newest real frame may simply not be due yet.
         let due = realScheduled.filter { allTimes[$0]!.time < target - r }
-        let missedIDs = due.subtracting(realShown)
-        let missed = missedIDs.count
-        _ = lastSeqAt
-        // Each missed real frame has a generated frame planned on its own vsync, just after it.
-        for id in missedIDs {
-            let rt = allTimes[id]!.time
-            XCTAssertTrue(allTimes.values.contains { !$0.real && $0.time > rt && $0.time - rt < r / 2 },
-                          "missed real frame at \(rt) without a generated frame on its vsync")
+        out.due = due.count
+        out.missed = due.subtracting(realShown).count
+        out.generatedShown = f.s.shownGenerated
+        let realTimes = allTimes.values.filter(\.real).map(\.time)
+        out.generatedOnRealTick = allTimes.values.filter { g in
+            !g.real && realTimes.contains { abs($0 - g.time) < r / 2 }
+        }.count
+        return out
+    }
+
+    /// 24 → 60 was the case that lost frames: real frames are snapped to vsyncs 2 or 3 refreshes
+    /// apart while the pair spans 2.5 refreshes, so a pair's first tick could be the previous real
+    /// frame's own vsync; the pull then showed the newer generated frame there and that real frame
+    /// never reached the glass (15 of 71 in 3 s). Checked for the other common rates too.
+    func testEveryRealFrameIsShownAndGeneratedFramesOnlyFillGaps() {
+        let cases: [(fps: Double, hz: Double)] = [(24, 60), (30, 60), (30, 120), (60, 120), (24, 120)]
+        for c in cases {
+            for (mode, anchor, busy) in [(InterpolationMode.fixed(4), 0.0, 0), (.fixed(4), 0.0031, 0), (.auto, 0.0, 0),
+                                         (.fixed(2), 0.0, 0), (.fixed(4), 0.0, 7), (.fixed(4), 0.0031, 3)] {
+                let e = runEndToEnd(fps: c.fps, hz: c.hz, mode: mode, anchor: anchor, busyEvery: busy)
+                let label = "\(Int(c.fps))->\(Int(c.hz)) \(mode) anchor \(anchor) busy every \(busy)"
+                print("\(label): real frames due \(e.due), never shown \(e.missed), generated planned \(e.generatedPlanned) shown \(e.generatedShown), on a real tick \(e.generatedOnRealTick), beat a real \(e.generatedBeatReal)")
+                XCTAssertGreaterThan(e.due, Int(c.fps * 2.5), label)
+                XCTAssertEqual(e.missed, 0, "\(label): real frames never shown")
+                XCTAssertEqual(e.generatedOnRealTick, 0, "\(label): generated frame planned on a real frame's vsync")
+                XCTAssertEqual(e.generatedBeatReal, 0, "\(label): generated frame picked over a due real frame")
+                // (x2 at 24 -> 120: the one tick chosen is unreachable for the planned delay; nothing
+                // is generated, which is the pre-existing plan, not a lost frame.)
+                if mode != .fixed(2) {
+                    XCTAssertGreaterThan(e.generatedShown, UInt64(c.fps), "\(label): interpolation still fills the gaps")
+                }
+            }
         }
-        print("24->60: real frames \(due.count), never shown \(missed), generated shown \(f.s.shownGenerated)")
-        if missed > 0 {
-            throw XCTSkip("BUG: at 24 → 60 Hz \(missed) of \(due.count) real frames are never shown: a generated frame of the next pair is planned on the same vsync (phase 0.25 ≈ the previous real frame's tick) and the pull prefers it")
-        }
+    }
+
+    /// The pull itself: a real frame due on this vsync wins over a generated frame planned on the
+    /// same vsync, even if the plan ever put one there.
+    func testPullPrefersRealFrameOnTheSameVsync() {
+        let r = 1.0 / 60, t = 1.0
+        var s = makeSched(.fixed(4), hz: 60, anchor: 0)
+        s.injectForTest(.init(id: 1, seq: 1, kind: .real, time: t - 2 * r, slot: 1, ready: true))
+        s.injectForTest(.init(id: 2, seq: 2, kind: .real, time: t, slot: 2, ready: true))
+        // A generated frame of the next pair planned 2 ms after the real one (the old 24 -> 60 collision).
+        s.injectForTest(.init(id: 3, seq: 3, kind: .generated(phase: 0.25), time: t + 0.002, slot: 7, ready: true))
+        s.injectForTest(.init(id: 4, seq: 3, kind: .generated(phase: 0.5), time: t + r, slot: 8, ready: true))
+        XCTAssertEqual(s.pick(target: t - 2 * r, refreshInterval: r).item?.id, 1)
+        XCTAssertEqual(s.pick(target: t, refreshInterval: r).item?.id, 2, "real frame due on this vsync must win")
+        // The generated frame that lost its slot is skipped (never late), the next one fills the gap.
+        XCTAssertEqual(s.pick(target: t + r, refreshInterval: r).item?.id, 4)
+        // Once shown, a real frame does not hold back a newer generated one on a later pull.
+        XCTAssertEqual(s.pick(target: t + r, refreshInterval: r).item?.id, 4)
     }
 
     /// Randomised cadence and readiness; checks the never-late and ordering rules on every pull.

@@ -172,7 +172,19 @@ the prev==cur pixels next to motion; they are exactly the strokes in motion.
   nearest vsync of the fastest view. Generated frames sit on the vsync ticks between E − gap and E, with phases from
   the actual tick times: irregular cadence and 24 → 60 are handled per pair. Phases the job could not finish in time
   are dropped before scheduling.
-- Pull: the latest ready item with time ≤ target + r/2. A generated frame that missed its own slot is never
+- Real frames are never hidden (2026-12-20): every real frame gets its own vsync. Generated frames only sit on the
+  ticks strictly between the previous real frame's vsync and this one (none within r/2 of a real frame), and while
+  the source is slower than the display (Î ≥ 1.5 r) a real frame is scheduled at least one refresh after the
+  previous real one (a pair skipped as busy / tiny change right behind a delayed frame used to land on that
+  frame's vsync, r/2 apart, and hide it). A faster source, or a burst that would queue past `maxRealFrameDelay`,
+  keeps the r/2 step (frames are dropped, never queued). Before the fix, 24 → 60 lost 15 of 71 real frames in the
+  scheduler test (a pair's first tick was the previous real frame's vsync at the 2/3-refresh real cadence) and
+  4–8 of 73 in the real-time `timing` harness; 60 → 120 with busy skips lost 11–27 of 181. Now 0 everywhere
+  (`InterpolationSchedulerTests.testEveryRealFrameIsShownAndGeneratedFramesOnlyFillGaps`, `Tools/harness/interp`
+  `timing` checks).
+- Pull: the latest ready item with time ≤ target + r/2, except that a real frame due on this vsync (within ±r/2)
+  that has not been shown wins over a later generated frame in the same window (a guard; the plan already keeps
+  them apart). A generated frame that missed its own slot is never
   shown late; the previous image stays. When nothing new comes, the newest real frame simply stays on screen.
   `keepTicking` tells the view to keep its display link alive while items are pending.
 - Multi-view: phases are planned for the fastest view and the lead for the slowest. Each view pulls with its own
@@ -357,7 +369,8 @@ Notes:
 ### 3d. Lifecycle
 
 - Resize (1920×1080 → 2560×1440 → 1280×720 → 3840×2160 within one interpolator): the first interpolated pair arrives
-  103–110 ms after `configure`, with sessions already cached for these sizes. A size never seen before costs ~1 s,
+  ≈ 370 ms after `configure` (368–377 ms, `run.sh` resize, 2026-12-20; it was 103–110 ms when this was first
+  written, before the 5-sample / 5-frame auto hold and the translation path), with sessions already cached for these sizes. A size never seen before costs ~1 s,
   and frames show without interpolation meanwhile. No crash, no stale frames.
 - 400 and 800 create → feed → shutdown cycles: **every** cycle closed with a pair in flight. Results: 0
   interpolators alive after settle; footprint +32.7 MB after 400 and +32.5 MB after 800 (flat, i.e. no leak);
@@ -586,6 +599,12 @@ pixel is an exact copy of a real pixel). Edge energy = Σ|∇Y| generated / trut
 | movingWindow | VT strict / legacy | 0 / 0.82 M | – | – | 19.1 / 15.9 | 0.46 / 0.56 |
 | video pan 10 px/frame | translation | 0 | 0.66 M | 0 | 0.12 (0.93) | 1.000 |
 | consoleFlood (real-host case) | in-place skip | 0 (no frames) | – | – | – | – |
+
+Update 2026-12-20: the current code classifies the `exact consoleScroll` run as **in-place change** (≥ 50 % of
+the box bit-identical: the scrolled console lines are mostly black), so it takes the in-place path and generates
+0 frames (`gen checked 0`); the "translation, 36 frames" row above describes the code of 2026-12-17. The run still
+checks 0 pixels changed outside the rects. `run.sh` prints this as `KNOWN`; it is the intended in-place behaviour,
+not a regression to fix.
 Outside the dirty rects: 0 differing pixels in every run. Shots: `build/interp-tests/shots/consoleScroll-*`
 (VT output on scrolled text is garbled, translation output equals the truth), `movingWindow-…-gen0.50.png`.
 Trade-off of the strict guard on the model path: on text it punches holes (MAE +3…+11 vs legacy) — which
