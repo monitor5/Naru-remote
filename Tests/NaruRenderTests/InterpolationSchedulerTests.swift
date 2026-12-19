@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import NaruSession
+@testable import NaruRender
 
 // Pure timing tests of InterpolationScheduler (docs/handoff/interpolation.md, "Schedule").
 // Synthetic clocks only: no Metal device, no VideoToolbox, no display link.

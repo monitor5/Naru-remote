@@ -1,7 +1,6 @@
 import NaruCore
-import NaruEngine
 import XCTest
-@testable import NaruSession
+@testable import NaruRender
 
 /// RectSet (Render/Region) against a brute-force pixel bitmap, `MetalRenderer.catchUpRegion`
 /// against the original `catchUpReference` (differential, fixed seeds), and the pending-desktop
@@ -126,19 +125,19 @@ final class RegionTests: XCTestCase {
 
     // MARK: - catchUpRegion == catchUpReference
 
-    private func n(_ r: IntRect) -> naru_rect { r.naruRect }
+    private func n(_ r: IntRect) -> DirtyRect { r.dirtyRect }
 
     /// A grid of `tile`-px tiles (GFX surface-to-surface / cache tiles are 64×64 aligned).
-    private func tiles(_ g: inout RNG, cols: Int, rows: Int, tile: Int, keep: Double) -> [naru_rect] {
-        var out: [naru_rect] = []
+    private func tiles(_ g: inout RNG, cols: Int, rows: Int, tile: Int, keep: Double) -> [DirtyRect] {
+        var out: [DirtyRect] = []
         for r in 0..<rows { for c in 0..<cols where g.chance(keep) {
             let w = g.chance(0.1) ? 1 + g.int(tile) : tile           // ragged right / bottom edges
-            out.append(naru_rect(x: Int32(c * tile), y: Int32(r * tile), w: Int32(w), h: Int32(tile)))
+            out.append(DirtyRect(x: Int32(c * tile), y: Int32(r * tile), w: Int32(w), h: Int32(tile)))
         } }
         return out
     }
 
-    private func order(_ v: inout [naru_rect], _ g: inout RNG) -> String {
+    private func order(_ v: inout [DirtyRect], _ g: inout RNG) -> String {
         switch g.int(3) {
         case 0: return "sorted"
         case 1: v.reverse(); return "reverse"
@@ -150,14 +149,14 @@ final class RegionTests: XCTestCase {
         var g = RNG(s: 0x5EED_0001)
         var cases = 0, dropped = 0, kept = 0, regionPath = 0, overlapping = 0
         var byKind: [String: Int] = [:]
-        func check(_ stale: [naru_rect], _ mine: [naru_rect], _ kind: String) {
+        func check(_ stale: [DirtyRect], _ mine: [DirtyRect], _ kind: String) {
             let a = MetalRenderer.catchUpReference(stale, coveredBy: mine)
             let b = MetalRenderer.catchUpRegion(stale, coveredBy: mine)
             cases += 1
             byKind[kind, default: 0] += 1
             if stale.count > 4, stale.count * mine.count > 12_288 {            // catchUpRegion's banded path
                 regionPath += 1
-                if mine.count > 1024 || !RectSet(naru: mine).inputWasDisjoint { overlapping += 1 }
+                if mine.count > 1024 || !RectSet(dirty: mine).inputWasDisjoint { overlapping += 1 }
             }
             dropped += stale.count - a.count
             kept += a.count
@@ -178,7 +177,7 @@ final class RegionTests: XCTestCase {
                 if g.chance(0.5), !mine.isEmpty {
                     for _ in 0..<(1 + g.int(6)) {
                         let t = mine[g.int(mine.count)]
-                        mine.append(g.chance(0.5) ? t : naru_rect(x: t.x + 16, y: t.y + 8, w: 64 * Int32(1 + g.int(3)), h: 64))
+                        mine.append(g.chance(0.5) ? t : DirtyRect(x: t.x + 16, y: t.y + 8, w: 64 * Int32(1 + g.int(3)), h: 64))
                     }
                 }
                 let o = order(&mine, &g); _ = order(&stale, &g)
@@ -193,7 +192,7 @@ final class RegionTests: XCTestCase {
                     // overlapping extras (a repeated tile, a merged block): `mine` not disjoint
                     for _ in 0..<(1 + g.int(4)) {
                         let t = mine[g.int(mine.count)]
-                        mine.append(g.chance(0.5) ? t : naru_rect(x: t.x + 32, y: t.y, w: 64 * Int32(1 + g.int(3)), h: 64 * Int32(1 + g.int(2))))
+                        mine.append(g.chance(0.5) ? t : DirtyRect(x: t.x + 32, y: t.y, w: 64 * Int32(1 + g.int(3)), h: 64 * Int32(1 + g.int(2))))
                     }
                 }
                 let o = order(&mine, &g); _ = order(&stale, &g)
@@ -201,25 +200,25 @@ final class RegionTests: XCTestCase {
                 check(mine, stale, "tiles-second-\(o)")       // the second call (mine vs behind)
             case 2:
                 // Arbitrary overlapping rectangles (mine not disjoint), small coordinates.
-                let mine = (0..<(1 + g.int(12))).map { _ in naru_rect(x: Int32(g.int(40)), y: Int32(g.int(40)), w: Int32(1 + g.int(30)), h: Int32(1 + g.int(30))) }
-                let stale = (0..<(1 + g.int(8))).map { _ in naru_rect(x: Int32(g.int(50)), y: Int32(g.int(50)), w: Int32(1 + g.int(20)), h: Int32(1 + g.int(20))) }
+                let mine = (0..<(1 + g.int(12))).map { _ in DirtyRect(x: Int32(g.int(40)), y: Int32(g.int(40)), w: Int32(1 + g.int(30)), h: Int32(1 + g.int(30))) }
+                let stale = (0..<(1 + g.int(8))).map { _ in DirtyRect(x: Int32(g.int(50)), y: Int32(g.int(50)), w: Int32(1 + g.int(20)), h: Int32(1 + g.int(20))) }
                 check(stale, mine, "overlap")
             case 3:
                 // Disjoint pieces of a split rectangle (union covers, no single container).
-                var mine: [naru_rect] = []
+                var mine: [DirtyRect] = []
                 let cuts = 1 + g.int(5)
                 var x = 0
-                for _ in 0..<cuts { let w = 1 + g.int(20); mine.append(naru_rect(x: Int32(x), y: 0, w: Int32(w), h: Int32(10 + g.int(10)))); x += w }
+                for _ in 0..<cuts { let w = 1 + g.int(20); mine.append(DirtyRect(x: Int32(x), y: 0, w: Int32(w), h: Int32(10 + g.int(10)))); x += w }
                 if g.chance(0.3) { mine.append(mine[g.int(mine.count)]) }          // a duplicate: not disjoint
                 if g.chance(0.2) { mine.remove(at: g.int(mine.count)) }              // a hole
                 _ = order(&mine, &g)
-                let stale = (0..<(1 + g.int(6))).map { _ in naru_rect(x: Int32(g.int(x + 4)), y: Int32(g.int(12)), w: Int32(1 + g.int(x)), h: Int32(1 + g.int(10))) }
+                let stale = (0..<(1 + g.int(6))).map { _ in DirtyRect(x: Int32(g.int(x + 4)), y: Int32(g.int(12)), w: Int32(1 + g.int(x)), h: Int32(1 + g.int(10))) }
                 check(stale, mine, "split")
             case 4:
                 // Degenerate rectangles on either side.
-                var mine = (0..<(1 + g.int(6))).map { _ in naru_rect(x: Int32(g.int(30)), y: Int32(g.int(30)), w: Int32(g.int(25) - 3), h: Int32(g.int(25) - 3)) }
-                if g.chance(0.5) { mine.append(naru_rect(x: 0, y: 0, w: 32, h: 32)) }
-                let stale = (0..<(1 + g.int(6))).map { _ in naru_rect(x: Int32(g.int(30)), y: Int32(g.int(30)), w: Int32(g.int(12) - 3), h: Int32(g.int(12) - 3)) }
+                var mine = (0..<(1 + g.int(6))).map { _ in DirtyRect(x: Int32(g.int(30)), y: Int32(g.int(30)), w: Int32(g.int(25) - 3), h: Int32(g.int(25) - 3)) }
+                if g.chance(0.5) { mine.append(DirtyRect(x: 0, y: 0, w: 32, h: 32)) }
+                let stale = (0..<(1 + g.int(6))).map { _ in DirtyRect(x: Int32(g.int(30)), y: Int32(g.int(30)), w: Int32(g.int(12) - 3), h: Int32(g.int(12) - 3)) }
                 check(stale, mine, "degenerate")
             default:
                 // Whole-buffer refresh / bounding box against tiles, and > 1024 rectangles (cap).
@@ -227,7 +226,7 @@ final class RegionTests: XCTestCase {
                 let cols = big ? 33 + g.int(8) : 1 + g.int(16), rows = big ? 33 : 1 + g.int(10)
                 var mine = tiles(&g, cols: cols, rows: rows, tile: big ? 8 : 64, keep: g.chance(0.6) ? 1 : 0.95)
                 _ = order(&mine, &g)
-                let full = naru_rect(x: 0, y: 0, w: Int32(cols * (big ? 8 : 64)), h: Int32(rows * (big ? 8 : 64)))
+                let full = DirtyRect(x: 0, y: 0, w: Int32(cols * (big ? 8 : 64)), h: Int32(rows * (big ? 8 : 64)))
                 let stale = g.chance(0.5) ? [full] : [MetalRenderer.boundingBox(mine.isEmpty ? [full] : mine)]
                 check(stale, mine, big ? "cap" : "full")
                 check(mine, stale, big ? "cap-second" : "full-second")
@@ -236,7 +235,7 @@ final class RegionTests: XCTestCase {
                     var many = Array(mine.prefix(40))
                     for _ in 0..<(5 + g.int(20)) {
                         let t = mine[g.int(mine.count)]
-                        many.append(naru_rect(x: t.x + Int32(g.int(6)), y: t.y, w: Int32(1 + g.int(16)), h: Int32(1 + g.int(9))))
+                        many.append(DirtyRect(x: t.x + Int32(g.int(6)), y: t.y, w: Int32(1 + g.int(16)), h: Int32(1 + g.int(9))))
                     }
                     g.shuffle(&many)
                     check(many, mine, "cap-many")
@@ -256,7 +255,7 @@ final class RegionTests: XCTestCase {
         let saved = MetalRenderer.regionV2
         defer { MetalRenderer.regionV2 = saved }
         let desk = [PixelRect(x: 0, y: 0, width: 100, height: 100)]
-        let strip = naru_rect(x: 0, y: 0, w: 10, h: 100)
+        let strip = DirtyRect(x: 0, y: 0, w: 10, h: 100)
 
         MetalRenderer.regionV2 = true
         var painted = [RectSet()], covered = [0]
@@ -265,13 +264,13 @@ final class RegionTests: XCTestCase {
         XCTAssertFalse(MetalRenderer.mostlyPainted(targets: desk, covered: covered))
         // nine distinct strips: 90 %
         for k in 1..<9 {
-            MetalRenderer.notePainted([naru_rect(x: Int32(10 * k), y: 0, w: 10, h: 100)], targets: desk,
+            MetalRenderer.notePainted([DirtyRect(x: Int32(10 * k), y: 0, w: 10, h: 100)], targets: desk,
                                       painted: &painted, covered: &covered)
         }
         XCTAssertEqual(covered[0], 9000)
         XCTAssertTrue(MetalRenderer.mostlyPainted(targets: desk, covered: covered))
         // clipped to the target; outside paints nothing
-        MetalRenderer.notePainted([naru_rect(x: 95, y: 0, w: 50, h: 100), naru_rect(x: 200, y: 0, w: 5, h: 5)],
+        MetalRenderer.notePainted([DirtyRect(x: 95, y: 0, w: 50, h: 100), DirtyRect(x: 200, y: 0, w: 5, h: 5)],
                                   targets: desk, painted: &painted, covered: &covered)
         XCTAssertEqual(covered[0], 9500)
 
@@ -291,7 +290,7 @@ final class RegionTests: XCTestCase {
         var painted = [RectSet(), RectSet()], covered = [0, 0]
         // one rectangle across both monitors, sent twice
         for _ in 0..<2 {
-            MetalRenderer.notePainted([naru_rect(x: 50, y: 0, w: 100, h: 100)], targets: targets, painted: &painted, covered: &covered)
+            MetalRenderer.notePainted([DirtyRect(x: 50, y: 0, w: 100, h: 100)], targets: targets, painted: &painted, covered: &covered)
         }
         XCTAssertEqual(covered, [5000, 5000])
     }

@@ -6,7 +6,7 @@ import Foundation
 
 /// How many output frames per source frame. Mirrors `PerformanceSettings.FrameInterpolation`
 /// (NaruCore) without depending on it: `InterpolationMode(multiplier: setting.multiplier)`.
-enum InterpolationMode: Equatable, Sendable {
+public enum InterpolationMode: Equatable, Sendable {
     case off
     /// Fill up to the fastest attached display's refresh rate (capped at 4×).
     case auto
@@ -14,7 +14,7 @@ enum InterpolationMode: Equatable, Sendable {
     case fixed(Int)
 
     /// `multiplier` as defined by NaruCore: nil = auto, 1 = off, n = fixed.
-    init(multiplier: Int?) {
+    public init(multiplier: Int?) {
         switch multiplier {
         case nil: self = .auto
         case let m? where m >= 2: self = .fixed(min(m, 4))
@@ -22,7 +22,7 @@ enum InterpolationMode: Equatable, Sendable {
         }
     }
 
-    var isOff: Bool { self == .off }
+    public var isOff: Bool { self == .off }
 }
 
 /// Integer pixel rectangle in framebuffer coordinates (origin top-left).

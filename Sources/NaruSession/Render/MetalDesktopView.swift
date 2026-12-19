@@ -1,14 +1,14 @@
 import AppKit
 import Metal
 import NaruCore
-import NaruEngine
+import NaruRender
 import QuartzCore
 
 /// What the desktop view needs from its window controller.
 @MainActor
 protocol DesktopViewHost: AnyObject {
-    /// The session input goes to, or nil when input must be dropped (not connected).
-    var inputSession: RDPSession? { get }
+    /// Where input goes, or nil when input must be dropped (not connected).
+    var inputSink: SessionInput? { get }
     /// Runs one of the ⌃⌥⌘ escape-hatch actions. Returns true if `keyCode` is one.
     func performLocalShortcut(keyCode: UInt16) -> Bool
     func desktopViewSizeChanged()
@@ -118,7 +118,7 @@ final class MetalDesktopView: NSView {
     private var trackingArea: NSTrackingArea?
     private lazy var textInput = TextInputBridge(view: self) { [weak self] text in
         guard let self else { return }
-        self.host?.inputSession?.send(self.translator.text(text))
+        self.host?.inputSink?.send(self.translator.text(text))
     }
 
     /// Latest remote desktop size (from desktop_resized), used for input mapping.
@@ -558,7 +558,7 @@ final class MetalDesktopView: NSView {
     }
 
     private func queueMove(_ event: NSEvent) {
-        guard host?.inputSession != nil else { return }
+        guard host?.inputSink != nil else { return }
         let p = remotePoint(event)
         guard p != pointer.lastPoint || pointer.pendingMove != nil else { return }
         pointer.pendingMove = p
@@ -580,11 +580,13 @@ final class MetalDesktopView: NSView {
     func flushMouseMove() {
         guard let move = pointer.pendingMove else { return }
         pointer.pendingMove = nil
-        host?.inputSession?.mouseMove(move.x, move.y)
+        host?.inputSink?.mouseMove(move.x, move.y)
     }
 
-    private func button(_ b: naru_button, down: Bool, _ event: NSEvent) {
-        guard let session = host?.inputSession else { return }
+    private func button(_ b: MouseButton, down: Bool, _ event: NSEvent) {
+        // BUG(architecture.md §6.2): ups are dropped too while there is no sink (the comment below
+        // says they always go); kept as is in the refactor, fixed in step 19+.
+        guard let session = host?.inputSink else { return }
         if down, host?.isPointerOverChrome(event) == true { return } // [chrome C3] (ups always go)
         // Smart ⌘: ⌘-click becomes Ctrl-click and cancels the bare-⌘ Win tap.
         if down { session.send(translator.noteNonKeyActivity()) }
@@ -620,22 +622,22 @@ final class MetalDesktopView: NSView {
                 return e
             }
         }
-        if Self.inputTrace { NSLog("naru-input view mouseDown state=%d", host?.inputSession != nil ? 1 : 0) }
+        if Self.inputTrace { NSLog("naru-input view mouseDown state=%d", host?.inputSink != nil ? 1 : 0) }
         if window?.firstResponder !== self { window?.makeFirstResponder(self) }
-        button(NARU_BUTTON_LEFT, down: true, event)
+        button(.left, down: true, event)
     }
     override func mouseUp(with event: NSEvent) {
-        if Self.inputTrace { NSLog("naru-input view mouseUp state=%d", host?.inputSession != nil ? 1 : 0) }
-        button(NARU_BUTTON_LEFT, down: false, event)
+        if Self.inputTrace { NSLog("naru-input view mouseUp state=%d", host?.inputSink != nil ? 1 : 0) }
+        button(.left, down: false, event)
     }
-    override func rightMouseDown(with event: NSEvent) { button(NARU_BUTTON_RIGHT, down: true, event) }
-    override func rightMouseUp(with event: NSEvent) { button(NARU_BUTTON_RIGHT, down: false, event) }
+    override func rightMouseDown(with event: NSEvent) { button(.right, down: true, event) }
+    override func rightMouseUp(with event: NSEvent) { button(.right, down: false, event) }
 
-    private func otherButton(_ event: NSEvent) -> naru_button? {
+    private func otherButton(_ event: NSEvent) -> MouseButton? {
         switch event.buttonNumber {
-        case 2: return NARU_BUTTON_MIDDLE
-        case 3: return NARU_BUTTON_BACK
-        case 4: return NARU_BUTTON_FORWARD
+        case 2: return .middle
+        case 3: return .back
+        case 4: return .forward
         default: return nil
         }
     }
@@ -647,7 +649,7 @@ final class MetalDesktopView: NSView {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        guard host?.inputSession != nil else { return }
+        guard host?.inputSink != nil else { return }
         if host?.isPointerOverChrome(event) == true { return } // [chrome C3]
         let p = remotePoint(event)
         if p != pointer.lastPoint {
@@ -679,7 +681,7 @@ final class MetalDesktopView: NSView {
 
     private func flushScroll() {
         guard scrollAccumX != 0 || scrollAccumY != 0 else { return }
-        guard let session = host?.inputSession else {
+        guard let session = host?.inputSink else {
             scrollAccumX = 0; scrollAccumY = 0
             return
         }
@@ -735,7 +737,7 @@ final class MetalDesktopView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
-        guard let session = host?.inputSession else { return }
+        guard let session = host?.inputSink else { return }
         let mods = event.modifierFlags.rawValue
         if translator.isLocalShortcut(keyCode: event.keyCode, modifierFlags: mods) {
             _ = host?.performLocalShortcut(keyCode: event.keyCode)
@@ -748,12 +750,12 @@ final class MetalDesktopView: NSView {
     }
 
     override func keyUp(with event: NSEvent) {
-        guard let session = host?.inputSession else { return }
+        guard let session = host?.inputSink else { return }
         session.send(translator.keyUp(keyCode: event.keyCode, modifierFlags: event.modifierFlags.rawValue))
     }
 
     override func flagsChanged(with event: NSEvent) {
-        guard let session = host?.inputSession else { return }
+        guard let session = host?.inputSink else { return }
         session.send(translator.flagsChanged(keyCode: event.keyCode, modifierFlags: event.modifierFlags.rawValue))
     }
 
@@ -761,7 +763,7 @@ final class MetalDesktopView: NSView {
     /// Local shortcuts the session does not handle itself (⌘Q / ⌘M in smart mode) fall
     /// through to the menu.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard event.type == .keyDown, window?.firstResponder === self, host?.inputSession != nil else {
+        guard event.type == .keyDown, window?.firstResponder === self, host?.inputSink != nil else {
             return super.performKeyEquivalent(with: event)
         }
         if translator.isLocalShortcut(keyCode: event.keyCode, modifierFlags: event.modifierFlags.rawValue) {
@@ -774,7 +776,7 @@ final class MetalDesktopView: NSView {
 
     /// Keys from the system shortcut event tap (⌘Tab, ⌘Space …).
     func handleCaptured(keyCode: UInt16, modifierFlags: UInt, kind: CapturedKeyKind) {
-        guard let session = host?.inputSession else { return }
+        guard let session = host?.inputSink else { return }
         switch kind {
         case .down(let isRepeat):
             if translator.isLocalShortcut(keyCode: keyCode, modifierFlags: modifierFlags) {
@@ -811,9 +813,8 @@ final class MetalDesktopView: NSView {
         hasKeyFocus = true
         guard sync else { host?.desktopViewFocusChanged(true); return }
         translator.syncModifiers(modifierFlags: flags)
-        if let session = host?.inputSession {
-            let leds: UInt32 = translator.remoteCapsLockOn(modifierFlags: flags) ? UInt32(NARU_LED_CAPS_LOCK) : 0
-            session.focusIn(leds: leds)
+        if let session = host?.inputSink {
+            session.focusIn(capsLock: translator.remoteCapsLockOn(modifierFlags: flags))
         }
         host?.desktopViewFocusChanged(true)
     }
@@ -821,7 +822,7 @@ final class MetalDesktopView: NSView {
     /// Focus lost / window resigned key / disconnect: release every held key.
     func focusLost() {
         let releases = translator.releaseAll()
-        if !releases.isEmpty { host?.inputSession?.send(releases) }
+        if !releases.isEmpty { host?.inputSink?.send(releases) }
         if textInput.hasMarkedText { textInput.discardMarkedText() }
         guard hasKeyFocus else { return }
         hasKeyFocus = false
@@ -846,108 +847,5 @@ private final class DisplayLinkProxy: NSObject {
     @MainActor @objc func tick(_ link: CADisplayLink) {
         guard let view else { link.invalidate(); return }
         view.tick(link)
-    }
-}
-
-/// present-latency.md: keeps at most one drawable commit per compositor latch window.
-///
-/// Measured on macOS 27 (windowed, 60 Hz): a drawable committed before ≈1 ms ahead of a vsync
-/// is on glass one refresh after that vsync; one committed later waits a whole extra refresh.
-/// Drawables are shown in order, each for at least one refresh, so a second commit inside one
-/// latch window (or a commit that missed its latch) starts a queue that then stays — +1..+2
-/// refreshes of latency for as long as frames keep coming every refresh. The pacer refuses a
-/// second commit per window, and when two presented frames in a row reach the glass later than
-/// their window predicts, leaves one window empty so the queue drains.
-final class PresentPacer: @unchecked Sendable {
-    private let lock = NSLock()
-    private var lastVsync: CFTimeInterval = 0
-    private var refresh: CFTimeInterval = 1.0 / 60
-    private var lastCommit: CFTimeInterval = 0
-    private var skipUntil: CFTimeInterval = 0
-    private var lateRun = 0
-    private var drainPending = false
-    private(set) var drains = 0
-    /// Latch deadline ahead of the vsync (measured 0.7–1.2 ms; conservative).
-    static let latchMargin: CFTimeInterval = 0.0015
-    static let debug = ProcessInfo.processInfo.environment["NARU_PRESENT_DEBUG"] == "1"
-
-    func noteVsync(_ t: CFTimeInterval, refresh r: CFTimeInterval) {
-        lock.lock(); defer { lock.unlock() }
-        lastVsync = t
-        if r > 0.002 && r < 0.05 { refresh = r }
-    }
-
-    private func windowStartLocked(_ t: CFTimeInterval) -> CFTimeInterval {
-        let base = lastVsync - Self.latchMargin
-        return base + ((t - base) / refresh).rounded(.down) * refresh
-    }
-
-    func mayCommit(now: CFTimeInterval) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        guard lastVsync > 0 else { return true }
-        if now < skipUntil { return false }
-        let ws = windowStartLocked(now)
-        guard lastCommit < ws else { return false }
-        if drainPending {
-            // Leave this whole latch window without a commit: the compositor takes one queued
-            // drawable and the queue shrinks by one.
-            drainPending = false
-            skipUntil = ws + refresh
-            return false
-        }
-        return true
-    }
-
-    func noteCommit(_ t: CFTimeInterval) {
-        lock.lock(); lastCommit = max(lastCommit, t); lock.unlock()
-    }
-
-    /// Late latch: lead before the estimated latch deadline (adaptive, presented feedback).
-    private(set) var lead: CFTimeInterval = 0.003
-    static let minLead: CFTimeInterval = 0.002, maxLead: CFTimeInterval = 0.010
-    private var onTimeJIT = 0
-    private(set) var jitLate = 0, jitCommits = 0
-
-    /// When a late-latch commit should happen: just ahead of the deadline of the current
-    /// window when it has no commit yet, else of the next one.
-    func lateLatchTime(now: CFTimeInterval) -> CFTimeInterval {
-        lock.lock(); defer { lock.unlock() }
-        guard lastVsync > 0 else { return now }
-        let ws = windowStartLocked(now)
-        let occupied = lastCommit >= ws || now < skipUntil || drainPending
-        let target = ws + (occupied ? 2 : 1) * refresh - lead
-        return target > now ? target : (occupied ? target + refresh : now)
-    }
-
-    /// Presented handler (any thread). `jit`: the commit was a late-latch one.
-    func feedback(jit: Bool) -> @Sendable (CFTimeInterval, CFTimeInterval) -> Void {
-        { [weak self] committed, presented in self?.presented(committed: committed, at: presented, jit: jit) }
-    }
-
-    private func presented(committed: CFTimeInterval, at t: CFTimeInterval, jit: Bool = false) {
-        lock.lock(); defer { lock.unlock() }
-        guard t > 0, lastVsync > 0 else { return }
-        // Best achievable: the vsync that ends the commit's latch window, plus one refresh.
-        let expected = windowStartLocked(committed) + refresh + Self.latchMargin + refresh
-        let late = t > expected + refresh / 2
-        if jit {
-            jitCommits += 1
-            if late {
-                // The late-latch commit missed its latch: start earlier.
-                jitLate += 1
-                lead = min(Self.maxLead, lead + 0.001)
-                onTimeJIT = 0
-            } else {
-                onTimeJIT += 1
-                if onTimeJIT >= 120 { onTimeJIT = 0; lead = max(Self.minLead, lead - 0.00025) }
-            }
-        }
-        lateRun = late ? lateRun + 1 : 0
-        if Self.debug { print(String(format: "pacer: commit %.4f glass %.4f expected %.4f late %d run %d vs %.4f r %.4f jit %d lead %.2f", committed, t, expected, late ? 1 : 0, lateRun, lastVsync, refresh, jit ? 1 : 0, lead * 1000)) }
-        if lateRun >= 2, !drainPending, skipUntil < t {
-            lateRun = 0
-            drainPending = true      // the next window that would get a commit stays empty
-            drains += 1
-        }
     }
 }

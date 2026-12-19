@@ -1,6 +1,6 @@
 // A region of integer pixels as y-x banded disjoint rectangles (the classic X11 / pixman
 // region). Plain Swift, no AppKit / Metal / renderer types: it moves to its own module
-// (NaruRender) later. Conversions from / to `naru_rect` live in RectSet+NaruRect.swift.
+// (NaruRender) later. Conversions from / to `DirtyRect` live in RectSet+NaruRect.swift.
 //
 // Representation: `bands` sorted by y, pairwise disjoint in y and never touching with equal
 // spans (two vertically adjacent bands with identical spans are coalesced into one); each band

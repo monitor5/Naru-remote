@@ -6,6 +6,7 @@ import Metal
 import QuartzCore
 import NaruCore
 import NaruEngine
+@testable import NaruRender
 @testable import NaruSession
 
 func threadCPU() -> Double {
@@ -28,12 +29,12 @@ let frames = Int(args["frames"] ?? "200")!
 let check = (args["check"] ?? "1") == "1"
 let patterns = (args["patterns"] ?? "full,video,small,mixed,random").split(separator: ",").map(String.init)
 
-func rects(_ p: String, _ t: Int) -> [naru_rect] {
-    func r(_ x: Int, _ y: Int, _ w: Int, _ h: Int) -> naru_rect { naru_rect(x: Int32(x), y: Int32(y), w: Int32(w), h: Int32(h)) }
+func rects(_ p: String, _ t: Int) -> [DirtyRect] {
+    func r(_ x: Int, _ y: Int, _ w: Int, _ h: Int) -> DirtyRect { DirtyRect(x: Int32(x), y: Int32(y), w: Int32(w), h: Int32(h)) }
     switch p {
     case "full": return [r(0, 0, W, H)]
     case "video":   // 1280x720 window at (200,150) as 64x64 tiles (GFX tile grid), every frame
-        var out: [naru_rect] = []
+        var out: [DirtyRect] = []
         for ty in stride(from: 128, to: 128 + 768, by: 64) { for tx in stride(from: 192, to: 192 + 1280, by: 64) { out.append(r(tx, ty, 64, 64)) } }
         return out
     case "small":

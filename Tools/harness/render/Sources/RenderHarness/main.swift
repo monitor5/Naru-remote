@@ -11,6 +11,7 @@ import AppKit
 import Metal
 import NaruCore
 import NaruEngine
+@testable import NaruRender
 @testable import NaruSession
 
 setvbuf(stdout, nil, _IOLBF, 0)
@@ -54,7 +55,7 @@ final class Collector: @unchecked Sendable {
     let lock = NSLock()
     var traces: [MetalRenderer.PresentTrace] = []
     var feeds: [UInt64: CFTimeInterval] = [:]
-    struct Frame { let data: [UInt8]; let w: Int; let h: Int; let dirty: [naru_rect] }
+    struct Frame { let data: [UInt8]; let w: Int; let h: Int; let dirty: [DirtyRect] }
     var frames: [UInt64: Frame] = [:]
     var keepFrames = false
     // exactness

@@ -9,6 +9,7 @@ import HDRFeed
 @preconcurrency import Metal
 import NaruCore
 import NaruEngine
+@testable import NaruRender
 @testable import NaruSession
 
 setvbuf(stdout, nil, _IOLBF, 0)
@@ -229,10 +230,10 @@ struct Image {
               && view.metalLayerForTest.wantsExtendedDynamicRangeContent
               && view.metalLayerForTest.edrMetadata != nil,
               "view presents HDR: rgb10a2Unorm, ITU-R 2100 PQ, EDR + HDR10 metadata")
-        var all = naru_rect(x: 0, y: 0, w: Int32(W), h: Int32(H))
+        var all = DirtyRect(x: 0, y: 0, w: Int32(W), h: Int32(H))
         for i in 0..<hdrfeed_frames(feed) {
             guard hdrfeed_decode(feed, i) else { check(false, "decode \(i)"); return }
-            renderer.upload(token: token, base: fb, stride: rb, rects: &all, count: 1, hdrSession: sess)
+            renderer.upload(token: token, base: fb, stride: rb, rects: &all, count: 1, hdr: EnginePlane(sess))
         }
         var info = naru_colour_info()
         _ = naru_session_get_colour_info(sess, &info)
@@ -284,8 +285,8 @@ struct Image {
             let p = fb + y * rb + x * 4
             p[0] = UInt8((x * 7) & 255); p[1] = UInt8((y * 3) & 255); p[2] = UInt8((x + y) & 255)
         } }
-        var wr = naru_rect(x: Int32(win.x), y: Int32(win.y), w: Int32(win.w), h: Int32(win.h))
-        renderer.upload(token: token, base: fb, stride: rb, rects: &wr, count: 1, hdrSession: sess)
+        var wr = DirtyRect(x: Int32(win.x), y: Int32(win.y), w: Int32(win.w), h: Int32(win.h))
+        renderer.upload(token: token, base: fb, stride: rb, rects: &wr, count: 1, hdr: EnginePlane(sess))
         guard let img2 = await capture(view) else { check(false, "readback 2"); return }
         var maxW = 0.0, maxV = 0.0
         for y in 0..<d.h { for x in 0..<d.w {
@@ -355,7 +356,7 @@ struct Image {
         }
         for i in 0..<hdrfeed_frames(feed) {
             _ = hdrfeed_decode(feed, i)
-            renderer.upload(token: token, base: fb, stride: rb, rects: &all, count: 1, hdrSession: sess)
+            renderer.upload(token: token, base: fb, stride: rb, rects: &all, count: 1, hdr: EnginePlane(sess))
         }
         if let again = await capture(view) {
             var maxA = 0.0
@@ -397,10 +398,10 @@ struct Image {
         let token = renderer.setFramebuffer(owner: owner, pixels: fb, width: W, height: H, stride: rb)
         view.hdrAllowed = true
         naru_session_set_hdr_output(sess, renderer.hdrPresentationActive)
-        var all = naru_rect(x: 0, y: 0, w: Int32(W), h: Int32(H))
+        var all = DirtyRect(x: 0, y: 0, w: Int32(W), h: Int32(H))
         for i in 0..<hdrfeed_frames(feed) {
             _ = hdrfeed_decode(feed, i)
-            renderer.upload(token: token, base: fb, stride: rb, rects: &all, count: 1, hdrSession: sess)
+            renderer.upload(token: token, base: fb, stride: rb, rects: &all, count: 1, hdr: EnginePlane(sess))
         }
         check(view.hdrActive, "on \(xdr.localizedName): view presents HDR (potential headroom \(xdr.maximumPotentialExtendedDynamicRangeColorComponentValue))")
         var granted: CGFloat = 1
@@ -512,4 +513,18 @@ MainActor.assumeIsolated {
     let driver = Driver()
     app.delegate = driver
     withExtendedLifetime(driver) { app.run() }
+}
+
+/// The renderer takes the HDR plane through `HDRPlaneSource` (the app's RDPSession is one);
+/// here it wraps the feed's engine session directly.
+final class EnginePlane: HDRPlaneSource {
+    let h: OpaquePointer
+    init(_ h: OpaquePointer) { self.h = h }
+    func lockPlane() -> HDRPlaneView? {
+        var p = naru_hdr_plane()
+        guard naru_session_lock_hdr_plane(h, &p, true) else { return nil }
+        return HDRPlaneView(texels: p.texels, width: p.width, height: p.height, stride: p.stride,
+                            dirty: DirtyRect(x: p.dirty.x, y: p.dirty.y, w: p.dirty.w, h: p.dirty.h))
+    }
+    func unlockPlane() { naru_session_unlock_hdr_plane(h) }
 }

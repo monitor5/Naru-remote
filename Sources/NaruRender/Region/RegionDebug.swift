@@ -4,7 +4,6 @@
 //   NARU_REGION_VERIFY=1     run both catchUpRegion and catchUpReference on every call and count
 //                            calls whose results differ (`RegionDebug.counters`; must stay 0).
 import Foundation
-import NaruEngine
 
 enum RegionDebug {
     static let dumpPath = ProcessInfo.processInfo.environment["NARU_REGION_DUMP"]
@@ -28,9 +27,9 @@ enum RegionDebug {
         return (calls, mismatches)
     }
 
-    static func catchUp(_ stale: [naru_rect], coveredBy mine: [naru_rect]) -> [naru_rect] {
+    static func catchUp(_ stale: [DirtyRect], coveredBy mine: [DirtyRect]) -> [DirtyRect] {
         if let h = handle {
-            func enc(_ v: [naru_rect]) -> String { v.map { "\($0.x),\($0.y),\($0.w),\($0.h)" }.joined(separator: ";") }
+            func enc(_ v: [DirtyRect]) -> String { v.map { "\($0.x),\($0.y),\($0.w),\($0.h)" }.joined(separator: ";") }
             let line = enc(stale) + "|" + enc(mine) + "\n"
             lock.lock(); h.write(line.data(using: .utf8)!); lock.unlock()
         }

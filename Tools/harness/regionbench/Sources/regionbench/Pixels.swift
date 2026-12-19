@@ -8,53 +8,54 @@
 import CoreVideo
 import Foundation
 import NaruEngine
+@testable import NaruRender
 @testable import NaruSession
 
-func pixelSequences(_ dumps: [String]) -> [(String, [[naru_rect]])] {
-    var out: [(String, [[naru_rect]])] = []
+func pixelSequences(_ dumps: [String]) -> [(String, [[DirtyRect]])] {
+    var out: [(String, [[DirtyRect]])] = []
     for path in dumps {
         guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { continue }
         let lines = text.split(separator: "\n")
-        var frames: [[naru_rect]] = []
+        var frames: [[DirtyRect]] = []
         for (i, line) in lines.enumerated() where i % 2 == 0 {        // first call: stale | mine
             let mine = line.split(separator: "|", omittingEmptySubsequences: false)[1]
             frames.append(mine.split(separator: ";").map { p in
                 let v = p.split(separator: ",").map { Int32($0)! }
-                return naru_rect(x: v[0], y: v[1], w: v[2], h: v[3])
+                return DirtyRect(x: v[0], y: v[1], w: v[2], h: v[3])
             })
         }
         out.append(((path as NSString).lastPathComponent, frames))
     }
     var g = RNG(s: 7)
     // scrolling: a 64-px-tile band 6 tiles high moving down one tile row per frame, 30 tiles wide
-    var scroll: [[naru_rect]] = []
+    var scroll: [[DirtyRect]] = []
     for f in 0..<240 {
-        var fr: [naru_rect] = []
-        for r in 0..<6 { for c in 0..<30 { fr.append(naru_rect(x: Int32(c * 64), y: Int32(((f + r) % 17) * 64), w: 64, h: 64)) } }
+        var fr: [DirtyRect] = []
+        for r in 0..<6 { for c in 0..<30 { fr.append(DirtyRect(x: Int32(c * 64), y: Int32(((f + r) % 17) * 64), w: 64, h: 64)) } }
         scroll.append(fr)
     }
     out.append(("synthetic scroll (180 tiles/frame)", scroll))
     // video: a 16×9-tile window, 0–20 % of its tiles unchanged per frame, mixed orders,
     // plus an occasional repeated tile (overlapping input)
-    var video: [[naru_rect]] = []
+    var video: [[DirtyRect]] = []
     for f in 0..<240 {
-        var fr: [naru_rect] = []
+        var fr: [DirtyRect] = []
         let skip = g.int(5)
         for r in 0..<9 { for c in 0..<16 where g.int(10) >= skip {
-            fr.append(naru_rect(x: Int32(256 + c * 64), y: Int32(128 + r * 64), w: 64, h: 64))
+            fr.append(DirtyRect(x: Int32(256 + c * 64), y: Int32(128 + r * 64), w: 64, h: 64))
         } }
         if f % 3 == 1 { fr.reverse() }
         if f % 3 == 2 { for i in stride(from: fr.count - 1, to: 0, by: -1) { fr.swapAt(i, g.int(i + 1)) } }
         if f % 7 == 0, let t = fr.first { fr.append(t) }
-        if f % 11 == 0 { fr.append(naru_rect(x: 0, y: 0, w: 1920, h: 1080)) }   // full refresh
+        if f % 11 == 0 { fr.append(DirtyRect(x: 0, y: 0, w: 1920, h: 1080)) }   // full refresh
         video.append(fr)
     }
     out.append(("synthetic video (≤144 tiles/frame)", video))
     // missing tiles across the whole screen (stale bounding boxes after > 64 rectangles)
-    var sparse: [[naru_rect]] = []
+    var sparse: [[DirtyRect]] = []
     for _ in 0..<240 {
-        var fr: [naru_rect] = []
-        for r in 0..<17 { for c in 0..<30 where g.int(4) == 0 { fr.append(naru_rect(x: Int32(c * 64), y: Int32(r * 64), w: 64, h: r == 16 ? 56 : 64)) } }
+        var fr: [DirtyRect] = []
+        for r in 0..<17 { for c in 0..<30 where g.int(4) == 0 { fr.append(DirtyRect(x: Int32(c * 64), y: Int32(r * 64), w: 64, h: r == 16 ? 56 : 64)) } }
         sparse.append(fr)
     }
     out.append(("synthetic sparse (~25 % of 510 tiles)", sparse))
@@ -62,7 +63,7 @@ func pixelSequences(_ dumps: [String]) -> [(String, [[naru_rect]])] {
 }
 
 /// Returns (frames, differing pixels summed over all frames, final buffer checksum).
-func replay(_ frames: [[naru_rect]], v2: Bool, seed: UInt64) -> (Int, Int, UInt64) {
+func replay(_ frames: [[DirtyRect]], v2: Bool, seed: UInt64) -> (Int, Int, UInt64) {
     MetalRenderer.regionV2 = v2
     guard let r = MetalRenderer() else { print("no Metal device"); exit(1) }
     var w = 1920, h = 1080

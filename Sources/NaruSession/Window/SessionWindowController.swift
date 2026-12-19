@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import NaruCore
 import NaruHostTuning
+import NaruRender
 import NaruEngine
 import SwiftUI
 
@@ -1334,6 +1335,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
     var inputSession: RDPSession? {
         state == .connected ? session : nil
     }
+    var inputSink: SessionInput? { inputSession }
 
     func desktopViewSizeChanged() {
         guard profile.display.sizing == .followWindow else { return }

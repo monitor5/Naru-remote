@@ -8,6 +8,7 @@ import AppKit
 @preconcurrency import Metal
 import NaruCore
 import NaruEngine
+@testable import NaruRender
 @testable import NaruSession
 
 setvbuf(stdout, nil, _IOLBF, 0)
@@ -89,7 +90,7 @@ Thread.detachNewThread { Thread.sleep(forTimeInterval: 60); print("WATCHDOG"); _
         } }
         let owner = renderer.beginOwner()
         let token = renderer.setFramebuffer(owner: owner, pixels: fb, width: W, height: H, stride: stride)
-        var rects = [naru_rect(x: 0, y: 0, w: Int32(W), h: Int32(H)), naru_rect(x: 13, y: 17, w: 301, h: 199)]
+        var rects = [DirtyRect(x: 0, y: 0, w: Int32(W), h: Int32(H)), DirtyRect(x: 13, y: 17, w: 301, h: 199)]
         renderer.upload(token: token, base: fb, stride: stride, rects: &rects, count: 2)
         await sleep(0.2)
 
