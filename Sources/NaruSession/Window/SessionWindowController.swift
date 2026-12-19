@@ -129,15 +129,9 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
     private static let resizeDebounce: TimeInterval = 0.6
     private static let resizeAfterCaps: CFTimeInterval = 0.6
 
-    // Large desktops vs H.264 (chrome.md "H.264 envelope"): Windows picks H.264 per connection
-    // from the connect-time size; a live resize of an H.264 connection beyond the envelope
-    // ends the session. So such changes reconnect quietly with the new size instead.
-    /// The current connection's connect-time desktop (every monitor) was inside the H.264
-    /// envelope and the profile allows H.264: it may be an H.264 session.
-    private var h264Session = false
-    /// When the wanted size last changed (window resized, display changed).
-    private var lastSizeChange: CFTimeInterval = 0
-    private var lastModeSwitch: CFTimeInterval = -100
+    // Large desktops vs H.264 (chrome.md "H.264 envelope"): see DisplayModePolicy.
+    private var displayMode = DisplayModePolicy()
+    private var h264Session: Bool { displayMode.h264Session }
     /// Codec failure fallback (noteVideoCodec, codec-verification.md): failures seen at the last
     /// 2 s tick, graphics-channel closes seen, time of the last recovery reconnect.
     var codecFailuresSeen: UInt64 = 0
@@ -146,8 +140,6 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
     /// The next connect is a deliberate display-mode reconnect: no overlay, no phase change,
     /// the last frame stays on screen.
     private var quietConnect = false
-    private static let modeSwitchSettle: CFTimeInterval = 1.0
-    private static let modeSwitchMinInterval: CFTimeInterval = 3.0
 
     // Multi-monitor (multimon.md §8 B5): this window shows the remote primary monitor, one
     // MonitorWindowController per other monitor.
@@ -766,7 +758,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
             renderer.planMonitors(keyedRects(l), primaryKey: primaryKey)
         }
         requestedDisplay = display
-        h264Session = codecAllowsH264 && (layout.map { Self.fitsCodec($0) } ?? Self.fitsCodec(display))
+        displayMode.connectStarted(codecAllowsH264: codecAllowsH264, layout: layout, display: display)
         if let error = s.start(display: display, layout: layout, username: username, domain: domain, password: password,
                                gatewayPassword: gatewayPassword) {
             hdrSessionStartFailed()
@@ -948,8 +940,8 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
             if phase == .reconnecting {
                 // An auto-reconnect announces the current size / layout (engine): that decides
                 // whether the new connection can be an H.264 session.
-                h264Session = codecAllowsH264 && (multiActive ? plannedLayout.map { Self.fitsCodec($0) } ?? false
-                                                              : requestedDisplay.map { Self.fitsCodec($0) } ?? false)
+                displayMode.autoReconnected(codecAllowsH264: codecAllowsH264, multiActive: multiActive,
+                                            plannedLayout: plannedLayout, requestedDisplay: requestedDisplay)
             }
             didConnect()
         case .reconnecting:
@@ -1370,7 +1362,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
 
     func desktopViewSizeChanged() {
         guard profile.display.sizing == .followWindow else { return }
-        lastSizeChange = CACurrentMediaTime()
+        displayMode.sizeChanged(now: CACurrentMediaTime())
         if multiActive {
             scheduleRelayout(after: Self.resizeDebounce, reason: "window size")
         } else {
@@ -1509,7 +1501,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
         }
         if want == lastRequested { return }
         NSLog("Naru: resize %d×%d @%d%% (remote %d×%d)", want.width, want.height, want.desktopScale, remoteSize.width, remoteSize.height)
-        if let wait = modeSwitchNeeded(inside: Self.fitsCodec(want)) {
+        if let wait = modeSwitchNeeded(inside: DisplayModePolicy.fitsCodec(want)) {
             if wait > 0 { return scheduleResize(after: wait) }
             lastRequested = want
             return switchDisplayMode()
@@ -1823,31 +1815,12 @@ extension SessionWindowController {
         switchDisplayMode(notice: L10n.pictureStalledReconnecting, symbol: "arrow.clockwise")
     }
 
-    static func fitsCodec(_ d: RemoteDisplay) -> Bool {
-        MultiMonitorLayout.fitCodecLimits(width: d.width, height: d.height) == (d.width, d.height)
-    }
-
-    /// Per monitor: Windows encodes one GFX surface per monitor. Evidence (real Windows 11):
-    /// live layouts with desktops of 4800×1080, 4160×1600 and 7680×2160 (every monitor inside
-    /// the envelope) in a session that connected at 1920×1080 were honoured and kept running,
-    /// while one monitor of 4112×2582 ended the session (multimon.md §14).
-    static func fitsCodec(_ l: RemoteLayout) -> Bool {
-        l.monitors.allSatisfy { MultiMonitorLayout.fitCodecLimits(width: $0.rect.width, height: $0.rect.height) == ($0.rect.width, $0.rect.height) }
-    }
-
     /// `.nativeResolution`: nil = a live resize / layout is fine; else a display-mode reconnect
-    /// is needed after the returned delay (0 = now). Into the envelope only once the size has
-    /// settled for `modeSwitchSettle`; never more than one switch per `modeSwitchMinInterval`.
+    /// is needed after the returned delay (0 = now). See `DisplayModePolicy.switchNeeded`.
     func modeSwitchNeeded(inside: Bool) -> TimeInterval? {
-        guard profile.display.largeDesktopPolicy == .nativeResolution, codecAllowsH264 else { return nil }
-        // HEVC: no size wall, live resize works (real host, single monitor 4112×2582). Multi-monitor
-        // HEVC is not measured yet: keep the H.264 rule there.
-        if hevcSession, !multiActive { return nil }
-        let now = CACurrentMediaTime()
-        let interval = lastModeSwitch + Self.modeSwitchMinInterval - now
-        if h264Session, !inside { return max(0, interval) }
-        if !h264Session, inside { return max(0, max(interval, lastSizeChange + Self.modeSwitchSettle - now)) }
-        return nil
+        displayMode.switchNeeded(inside: inside, largeDesktopPolicy: profile.display.largeDesktopPolicy,
+                                 codecAllowsH264: codecAllowsH264, hevcSession: hevcSession,
+                                 multiActive: multiActive, now: CACurrentMediaTime())
     }
 
     /// Reconnects with the wanted size / layout as the connect-time one: a fresh engine session
@@ -1857,7 +1830,7 @@ extension SessionWindowController {
     /// session) nor by the window's unstable-link logic (not an automatic reconnect).
     func switchDisplayMode(notice: String = L10n.switchingDisplayMode, symbol: String = "display") {
         guard !isClosing, state == .connected, let s = session else { return }
-        lastModeSwitch = CACurrentMediaTime()
+        displayMode.switched(now: CACurrentMediaTime())
         NSLog("Naru: display-mode reconnect (H.264 session now: %@)", h264Session ? "yes" : "no")
         noticeModel.post(notice, symbol: symbol, duration: 3)
         desktopView.focusLost()
@@ -2176,7 +2149,7 @@ extension SessionWindowController {
         let old = plannedLayout
         applyPlan(plan, initial: state != .connected)
         guard let new = plannedLayout, new != old else { return }
-        if old?.monitors.map(\.rect) != new.monitors.map(\.rect) { lastSizeChange = CACurrentMediaTime() }
+        if old?.monitors.map(\.rect) != new.monitors.map(\.rect) { displayMode.sizeChanged(now: CACurrentMediaTime()) }
         NSLog("Naru: monitor layout (%@): %@", reason, new.monitors.map { "\($0.rect)" }.joined(separator: " "))
         sendOrReconnect()
     }
@@ -2189,7 +2162,7 @@ extension SessionWindowController {
         guard let layout = plannedLayout else { return }
         renderer.planMonitors(keyedRects(layout), primaryKey: primaryKey)
         guard state == .connected, let s = session else { return } // connect() takes the planned layout
-        if let wait = modeSwitchNeeded(inside: Self.fitsCodec(layout)) {
+        if let wait = modeSwitchNeeded(inside: DisplayModePolicy.fitsCodec(layout)) {
             if wait > 0 {
                 NSLog("Naru: layout waits %.1f s before a display-mode reconnect", wait)
                 sendRetryTimer = Timer.scheduledTimer(withTimeInterval: wait, repeats: false) { [weak self] _ in
