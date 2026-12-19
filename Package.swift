@@ -108,11 +108,18 @@ let package = Package(
             exclude: ["Fixtures", "Golden"]
         ),
         // Pure logic of the session layer: multi-monitor geometry/plan, chrome, host setup, keyboard,
-        // interpolation scheduling. Host-setup tests reuse the optimizer's SimHost from NaruHostTuningTests.
+        // render layout checks. Host-setup tests reuse the optimizer's SimHost from NaruHostTuningTests.
         .testTarget(
             name: "NaruSessionTests",
-            dependencies: ["NaruSession", "NaruRender", "NaruCore", "NaruHostTuning", "NaruHostTuningTests"],
+            dependencies: ["NaruSession", "NaruCore", "NaruHostTuning", "NaruHostTuningTests"],
             path: "Tests/NaruSessionTests"
+        ),
+        // Renderer logic without the engine (no FreeRDP link): region math (RectSet, catchUp,
+        // painted coverage) and the interpolation schedule.
+        .testTarget(
+            name: "NaruRenderTests",
+            dependencies: ["NaruRender", "NaruCore"],
+            path: "Tests/NaruRenderTests"
         ),
         // C/ObjC unit tests of the facade (input ring, clipboard converters, monitor validation).
         // The cases are plain C in their own target (they need the facade's internal headers);

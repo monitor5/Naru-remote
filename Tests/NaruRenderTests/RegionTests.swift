@@ -1,8 +1,6 @@
 import NaruCore
-import NaruEngine
 import XCTest
 @testable import NaruRender
-@testable import NaruSession
 
 /// RectSet (Render/Region) against a brute-force pixel bitmap, `MetalRenderer.catchUpRegion`
 /// against the original `catchUpReference` (differential, fixed seeds), and the pending-desktop
