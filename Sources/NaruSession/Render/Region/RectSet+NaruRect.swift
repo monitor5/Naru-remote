@@ -1,20 +1,19 @@
-// Thin bridge between the facade's `naru_rect` and the renderer-independent `IntRect` /
+// Thin bridge between the renderer's `DirtyRect` (the engine's `naru_rect` layout) and the renderer-independent `IntRect` /
 // `RectSet` (kept apart so RectSet.swift can move to its own module unchanged).
-import NaruEngine
 
 extension IntRect {
-    @inlinable init(_ r: naru_rect) {
+    @inlinable init(_ r: DirtyRect) {
         self.init(x: Int(r.x), y: Int(r.y), width: Int(r.w), height: Int(r.h))
     }
-    var naruRect: naru_rect {
-        naru_rect(x: Int32(truncatingIfNeeded: x), y: Int32(truncatingIfNeeded: y),
+    var dirtyRect: DirtyRect {
+        DirtyRect(x: Int32(truncatingIfNeeded: x), y: Int32(truncatingIfNeeded: y),
                   w: Int32(truncatingIfNeeded: width), h: Int32(truncatingIfNeeded: height))
     }
 }
 
 extension RectSet {
-    init(naru rects: [naru_rect]) {
+    init(dirty rects: [DirtyRect]) {
         self.init(rects.lazy.map(IntRect.init))
     }
-    func covers(_ r: naru_rect) -> Bool { covers(IntRect(r)) }
+    func covers(_ r: DirtyRect) -> Bool { covers(IntRect(r)) }
 }

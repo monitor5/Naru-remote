@@ -123,7 +123,18 @@ final class RDPSession: @unchecked Sendable {
         self.profile = profile
         self.renderer = renderer
         self.rendererOwner = renderer.beginOwner()
+        precondition(Self.dirtyRectMatchesEngine, "DirtyRect must have the memory layout of naru_rect")
     }
+
+    /// The engine's frame rectangles are handed to the renderer by rebinding the pointer.
+    static let dirtyRectMatchesEngine: Bool =
+        MemoryLayout<DirtyRect>.size == MemoryLayout<naru_rect>.size
+        && MemoryLayout<DirtyRect>.stride == MemoryLayout<naru_rect>.stride
+        && MemoryLayout<DirtyRect>.alignment == MemoryLayout<naru_rect>.alignment
+        && MemoryLayout<DirtyRect>.offset(of: \.x) == MemoryLayout<naru_rect>.offset(of: \.x)
+        && MemoryLayout<DirtyRect>.offset(of: \.y) == MemoryLayout<naru_rect>.offset(of: \.y)
+        && MemoryLayout<DirtyRect>.offset(of: \.w) == MemoryLayout<naru_rect>.offset(of: \.w)
+        && MemoryLayout<DirtyRect>.offset(of: \.h) == MemoryLayout<naru_rect>.offset(of: \.h)
 
     var isClosed: Bool { closed.value }
 
@@ -453,8 +464,11 @@ final class RDPSession: @unchecked Sendable {
 
     private func onFrame(_ rects: UnsafePointer<naru_rect>?, _ count: UInt32) {
         guard let base = fbBase, let rects, count > 0, fbToken != 0 else { return }
-        renderer.upload(token: fbToken, base: base, stride: fbStride, rects: rects, count: Int(count),
-                        hdrSession: engineHandle)
+        // `naru_rect` and `DirtyRect` have the same layout (asserted in init): no copy.
+        rects.withMemoryRebound(to: DirtyRect.self, capacity: Int(count)) { dirty in
+            renderer.upload(token: fbToken, base: base, stride: fbStride, rects: dirty, count: Int(count),
+                            hdr: engineHandle == nil ? nil : self)
+        }
         watchColour()
     }
 
@@ -615,6 +629,22 @@ private func readC<T>(_ tuple: inout T) -> String {
         let bytes = raw.bindMemory(to: UInt8.self)
         let end = bytes.firstIndex(of: 0) ?? bytes.count
         return String(decoding: UnsafeBufferPointer(rebasing: bytes[..<end]), as: UTF8.self)
+    }
+}
+
+/// The renderer copies the engine's HDR plane through the session (protocol thread, inside
+/// `upload`; `engineHandle` is valid until naru_session_free, which joins that thread).
+extension RDPSession: HDRPlaneSource {
+    func lockPlane() -> HDRPlaneView? {
+        guard let h = engineHandle else { return nil }
+        var p = naru_hdr_plane()
+        guard naru_session_lock_hdr_plane(h, &p, true) else { return nil }
+        return HDRPlaneView(texels: p.texels, width: p.width, height: p.height, stride: p.stride,
+                            dirty: DirtyRect(x: p.dirty.x, y: p.dirty.y, w: p.dirty.w, h: p.dirty.h))
+    }
+
+    func unlockPlane() {
+        if let h = engineHandle { naru_session_unlock_hdr_plane(h) }
     }
 }
 

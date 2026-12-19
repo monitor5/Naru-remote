@@ -2,7 +2,6 @@ import CoreVideo
 import Foundation
 import Metal
 import NaruCore
-import NaruEngine
 import QuartzCore
 
 /// Owns the GPU copy of the remote framebuffer and draws it.
@@ -27,7 +26,7 @@ import QuartzCore
 /// new rectangles on the old texture. A desktop is kept as one texture pair, or — when its
 /// bounding box exceeds Metal's 16384-pixel limit or a quarter of it is dead area between
 /// monitors — as one texture pair per monitor ("regions").
-final class MetalRenderer: @unchecked Sendable {
+final class MetalRenderer: FrameSink, @unchecked Sendable {
     let device: MTLDevice
     let stats = FrameStats()
     let signal = FrameSignal()
@@ -88,7 +87,7 @@ final class MetalRenderer: @unchecked Sendable {
     /// Diagnostics (render harness, protocol thread): a real frame was fed to the interpolator
     /// under sequence `seq` (`base` valid for the call only).
     var interpolatorFeedHook: ((_ seq: UInt64, _ base: UnsafePointer<UInt8>, _ stride: Int, _ width: Int,
-                                _ height: Int, _ dirty: [naru_rect]) -> Void)?
+                                _ height: Int, _ dirty: [DirtyRect]) -> Void)?
 
     /// Diagnostics (multi-monitor tests, main thread): called before commit with the drawable's
     /// texture (the view's layer must have `framebufferOnly == false`), so a test can read back
@@ -121,7 +120,7 @@ final class MetalRenderer: @unchecked Sendable {
         let pixelBuffer: CVPixelBuffer
         let texture: MTLTexture
         /// Rectangles that changed relative to the frame before it.
-        let dirtyRects: [naru_rect]
+        let dirtyRects: [DirtyRect]
         /// `CACurrentMediaTime()` when the frame was published.
         let arrival: CFTimeInterval
         let sequence: UInt64
@@ -157,10 +156,10 @@ final class MetalRenderer: @unchecked Sendable {
         let bytesPerRow: Int
         /// Areas changed since this buffer was last current (to refresh before it is reused),
         /// in the region's own coordinates.
-        var stale: [naru_rect] = []
+        var stale: [DirtyRect] = []
         var staleAll = false
         var inFlight = 0
-        var dirtyRects: [naru_rect] = []
+        var dirtyRects: [DirtyRect] = []
         var arrival: CFTimeInterval = 0
         /// Diagnostics (`traceUploadStages`): upload entry / copy start of the frame it holds.
         var uploadStart: CFTimeInterval = 0
@@ -169,7 +168,7 @@ final class MetalRenderer: @unchecked Sendable {
         // HDR presentation (hdr.md §3.3): this buffer's copy of the engine's HDR plane
         // (`.rg32Uint`, the region's size), allocated only while some view presents HDR.
         /// Plane areas changed since this buffer's plane copy was last refreshed.
-        var hdrStale: [naru_rect] = []
+        var hdrStale: [DirtyRect] = []
         var hdrStaleAll = true
         /// The texture holds the current plane (else the draw uses the zero plane: all SDR).
         var hdrValid = false
@@ -220,7 +219,7 @@ final class MetalRenderer: @unchecked Sendable {
         let writeLock = NSLock()
         /// Rectangles of uploads that were not written because the GPU still held the back
         /// buffer (never write a buffer in flight); the next upload copies them too.
-        var deferred: [naru_rect] = []
+        var deferred: [DirtyRect] = []
         /// The engine HDR plane the slots' plane copies were made from (base address and size;
         /// nil: none). Another plane (freed / reallocated) makes every copy stale.
         var hdrPlaneKey: (base: UnsafeRawPointer, width: UInt32, height: UInt32)?
@@ -835,7 +834,7 @@ final class MetalRenderer: @unchecked Sendable {
     /// Copies `rects` (already clipped to the slot) from the session framebuffer. Large
     /// rectangles are copied by several threads (one core moves ~16 GB/s: a 4K frame would take
     /// ~2 ms on the protocol thread).
-    private static func copy(_ rects: [naru_rect], from base: UnsafePointer<UInt8>, stride: Int,
+    private static func copy(_ rects: [DirtyRect], from base: UnsafePointer<UInt8>, stride: Int,
                              into slot: Slot) {
         let dstBase = slot.base, dstStride = slot.bytesPerRow
         for r in rects {
@@ -871,7 +870,7 @@ final class MetalRenderer: @unchecked Sendable {
     ///
     /// `NARU_REGION_V2=0` selects `catchUpReference` (the original O(n·m + m²) scan) at runtime;
     /// the default `catchUpRegion` gives exactly the same result (RegionTests' differential test).
-    static func catchUp(_ stale: [naru_rect], coveredBy mine: [naru_rect]) -> [naru_rect] {
+    static func catchUp(_ stale: [DirtyRect], coveredBy mine: [DirtyRect]) -> [DirtyRect] {
         if RegionDebug.active { return RegionDebug.catchUp(stale, coveredBy: mine) }
         return regionV2 ? catchUpRegion(stale, coveredBy: mine) : catchUpReference(stale, coveredBy: mine)
     }
@@ -890,15 +889,15 @@ final class MetalRenderer: @unchecked Sendable {
     ///     O(m log m) else) answers "covered by the union" in O(log) per stale rectangle, and a
     ///     64-px grid index (RectIndex, built only when `mine` overlaps itself) answers "inside one".
     /// Measured: Tools/harness/regionbench. Proven equal: RegionTests (differential).
-    static func catchUpRegion(_ stale: [naru_rect], coveredBy mine: [naru_rect]) -> [naru_rect] {
+    static func catchUpRegion(_ stale: [DirtyRect], coveredBy mine: [DirtyRect]) -> [DirtyRect] {
         guard !stale.isEmpty, !mine.isEmpty else { return stale }
-        @inline(__always) func inside(_ s: naru_rect, _ m: naru_rect) -> Bool {
+        @inline(__always) func inside(_ s: DirtyRect, _ m: DirtyRect) -> Bool {
             Int(m.x) <= Int(s.x) && Int(m.y) <= Int(s.y)
                 && Int(m.x) + Int(m.w) >= Int(s.x) + Int(s.w) && Int(m.y) + Int(m.h) >= Int(s.y) + Int(s.h)
         }
         // Over 1024 rectangles the reference never trusts the union: single containers only.
         if stale.count <= 4 || stale.count * mine.count <= 12_288 {
-            @inline(__always) func overlap(_ a: naru_rect, _ b: naru_rect) -> Int {
+            @inline(__always) func overlap(_ a: DirtyRect, _ b: DirtyRect) -> Int {
                 let w = min(Int(a.x) + Int(a.w), Int(b.x) + Int(b.w)) - max(Int(a.x), Int(b.x))
                 let h = min(Int(a.y) + Int(a.h), Int(b.y) + Int(b.h)) - max(Int(a.y), Int(b.y))
                 return w > 0 && h > 0 ? w * h : 0
@@ -912,7 +911,7 @@ final class MetalRenderer: @unchecked Sendable {
                         for j in (i + 1)..<mine.count where overlap(mine[i], mine[j]) > 0 { d = false; break outer }
                     }
                 } else if d {
-                    d = RectSet(naru: mine).inputWasDisjoint
+                    d = RectSet(dirty: mine).inputWasDisjoint
                 }
                 disjoint = d
                 return d
@@ -927,10 +926,10 @@ final class MetalRenderer: @unchecked Sendable {
                 return !(sum == area && isDisjoint())
             }
         }
-        let set = mine.count <= 1024 ? RectSet(naru: mine) : nil
+        let set = mine.count <= 1024 ? RectSet(dirty: mine) : nil
         let unionTrusted = set?.inputWasDisjoint ?? false
         var index: RectIndex?          // single containers, built on first need
-        var out: [naru_rect] = []
+        var out: [DirtyRect] = []
         out.reserveCapacity(stale.count)
         for s in stale {
             if s.w <= 0 || s.h <= 0 {
@@ -952,9 +951,9 @@ final class MetalRenderer: @unchecked Sendable {
 
     /// The original `catchUp` (kept for `NARU_REGION_V2=0` and as the tests' reference):
     /// O(n·m) containment and overlap scans plus a lazy O(m²) disjointness check (m ≤ 1024).
-    static func catchUpReference(_ stale: [naru_rect], coveredBy mine: [naru_rect]) -> [naru_rect] {
+    static func catchUpReference(_ stale: [DirtyRect], coveredBy mine: [DirtyRect]) -> [DirtyRect] {
         guard !stale.isEmpty, !mine.isEmpty else { return stale }
-        @inline(__always) func overlap(_ a: naru_rect, _ b: naru_rect) -> Int {
+        @inline(__always) func overlap(_ a: DirtyRect, _ b: DirtyRect) -> Int {
             let w = min(Int(a.x) + Int(a.w), Int(b.x) + Int(b.w)) - max(Int(a.x), Int(b.x))
             let h = min(Int(a.y) + Int(a.h), Int(b.y) + Int(b.h)) - max(Int(a.y), Int(b.y))
             return w > 0 && h > 0 ? w * h : 0
@@ -981,17 +980,17 @@ final class MetalRenderer: @unchecked Sendable {
     }
 
     /// The bounding box of `rects` (non-empty).
-    static func boundingBox(_ rects: [naru_rect]) -> naru_rect {
+    static func boundingBox(_ rects: [DirtyRect]) -> DirtyRect {
         var x0 = Int.max, y0 = Int.max, x1 = Int.min, y1 = Int.min
         for r in rects {
             x0 = min(x0, Int(r.x)); y0 = min(y0, Int(r.y))
             x1 = max(x1, Int(r.x) + Int(r.w)); y1 = max(y1, Int(r.y) + Int(r.h))
         }
-        return naru_rect(x: Int32(x0), y: Int32(y0), w: Int32(x1 - x0), h: Int32(y1 - y0))
+        return DirtyRect(x: Int32(x0), y: Int32(y0), w: Int32(x1 - x0), h: Int32(y1 - y0))
     }
 
-    private static func fullRect(_ r: Region) -> naru_rect {
-        naru_rect(x: 0, y: 0, w: Int32(r.rect.width), h: Int32(r.rect.height))
+    private static func fullRect(_ r: Region) -> DirtyRect {
+        DirtyRect(x: 0, y: 0, w: Int32(r.rect.width), h: Int32(r.rect.height))
     }
 
     /// Largest texture side on Apple GPUs.
@@ -1091,7 +1090,7 @@ final class MetalRenderer: @unchecked Sendable {
         var key: (base: UnsafeRawPointer, width: UInt32, height: UInt32)?
         var sizeMismatch = false
         /// Per region: the plane's dirty rectangle in region coordinates (for the other buffer).
-        var dirtyLocal: [[naru_rect]] = []
+        var dirtyLocal: [[DirtyRect]] = []
         /// Plane textures allocated for the back buffers (region index -> texture).
         var newTextures: [Int: MTLTexture] = [:]
     }
@@ -1116,11 +1115,10 @@ final class MetalRenderer: @unchecked Sendable {
     /// engine's HDR plane (hdr.md §3.2) into the back buffers' plane textures — the plane's dirty
     /// rectangle plus what the back buffer missed since it was last current, or all of it after a
     /// new plane / a new texture. The plane is locked for the copies only.
-    private func copyHDRPlane(_ d: Desktop, backIndex: Int, session h: OpaquePointer) -> PlaneCopy {
+    private func copyHDRPlane(_ d: Desktop, backIndex: Int, source: HDRPlaneSource) -> PlaneCopy {
         var out = PlaneCopy()
-        var p = naru_hdr_plane()
-        guard naru_session_lock_hdr_plane(h, &p, true) else { return out }
-        defer { naru_session_unlock_hdr_plane(h) }
+        guard let p = source.lockPlane() else { return out }
+        defer { source.unlockPlane() }
         guard let texels = p.texels else { return out }
         let key = (base: UnsafeRawPointer(texels), width: p.width, height: p.height)
         out.key = key
@@ -1132,12 +1130,12 @@ final class MetalRenderer: @unchecked Sendable {
         let stride = Int(p.stride)
         for (k, region) in d.regions.enumerated() {
             let rr = region.rect
-            var local: [naru_rect] = []
+            var local: [DirtyRect] = []
             if p.dirty.w > 0, p.dirty.h > 0 {
                 let x0 = max(Int(p.dirty.x), rr.x), y0 = max(Int(p.dirty.y), rr.y)
                 let x1 = min(Int(p.dirty.x) + Int(p.dirty.w), rr.maxX), y1 = min(Int(p.dirty.y) + Int(p.dirty.h), rr.maxY)
                 if x1 > x0, y1 > y0 {
-                    local.append(naru_rect(x: Int32(x0 - rr.x), y: Int32(y0 - rr.y), w: Int32(x1 - x0), h: Int32(y1 - y0)))
+                    local.append(DirtyRect(x: Int32(x0 - rr.x), y: Int32(y0 - rr.y), w: Int32(x1 - x0), h: Int32(y1 - y0)))
                 }
             }
             out.dirtyLocal.append(local)
@@ -1197,10 +1195,10 @@ final class MetalRenderer: @unchecked Sendable {
 
     /// Copies the changed rectangles of the session framebuffer into the desktop's back buffers
     /// and publishes them. `base` only needs to be valid for the duration of the call.
-    /// `hdrSession`: the engine session whose HDR plane is copied along while a view presents HDR
-    /// (nil, or no HDR view: nothing happens beyond the SDR path).
+    /// `hdr`: where the HDR plane is copied from while a view presents HDR (the session; nil, or
+    /// no HDR view: nothing happens beyond the SDR path).
     func upload(token: UInt64, base: UnsafePointer<UInt8>, stride: Int,
-                rects: UnsafePointer<naru_rect>, count: Int, hdrSession: OpaquePointer? = nil) {
+                rects: UnsafePointer<DirtyRect>, count: Int, hdr hdrSource: HDRPlaneSource? = nil) {
         let traceStages = Self.traceUploadStages
         let uploadStart = traceStages ? CACurrentMediaTime() : 0
         pthread_mutex_lock(mutex)
@@ -1212,7 +1210,7 @@ final class MetalRenderer: @unchecked Sendable {
         target.writeLock.lock()
         defer { target.writeLock.unlock() }
         pthread_mutex_lock(mutex)
-        let wantPlane = !hdrViews.isEmpty && hdrSession != nil
+        let wantPlane = !hdrViews.isEmpty && hdrSource != nil
         let toPending = target === pending
         let wasShown = target.hasContent
         let backIndex = 1 - target.front
@@ -1250,7 +1248,7 @@ final class MetalRenderer: @unchecked Sendable {
         target.deferred.removeAll(keepingCapacity: true)
 
         // Clip this frame's rectangles to the desktop.
-        var changed: [naru_rect] = []
+        var changed: [DirtyRect] = []
         changed.reserveCapacity(count + deferred.count)
         var pixels = 0
         let tw = target.width, th = target.height
@@ -1262,16 +1260,16 @@ final class MetalRenderer: @unchecked Sendable {
             if x + w > tw { w = tw - x }
             if y + h > th { h = th - y }
             if w <= 0 || h <= 0 { continue }
-            changed.append(naru_rect(x: Int32(x), y: Int32(y), w: Int32(w), h: Int32(h)))
+            changed.append(DirtyRect(x: Int32(x), y: Int32(y), w: Int32(w), h: Int32(h)))
             pixels += w * h
         }
         // Per region: this frame's rectangles in region coordinates, and what the back buffer
         // is missing (everything published since it was last current).
-        var local: [[naru_rect]] = []
-        var refresh: [[naru_rect]] = []
+        var local: [[DirtyRect]] = []
+        var refresh: [[DirtyRect]] = []
         for region in target.regions {
             let rr = region.rect
-            var mine: [naru_rect] = []
+            var mine: [DirtyRect] = []
             if target.isPlain {
                 mine = changed
             } else {
@@ -1279,7 +1277,7 @@ final class MetalRenderer: @unchecked Sendable {
                     let x0 = max(Int(c.x), rr.x), y0 = max(Int(c.y), rr.y)
                     let x1 = min(Int(c.x) + Int(c.w), rr.maxX), y1 = min(Int(c.y) + Int(c.h), rr.maxY)
                     if x1 > x0, y1 > y0 {
-                        mine.append(naru_rect(x: Int32(x0 - rr.x), y: Int32(y0 - rr.y), w: Int32(x1 - x0), h: Int32(y1 - y0)))
+                        mine.append(DirtyRect(x: Int32(x0 - rr.x), y: Int32(y0 - rr.y), w: Int32(x1 - x0), h: Int32(y1 - y0)))
                     }
                 }
             }
@@ -1302,7 +1300,7 @@ final class MetalRenderer: @unchecked Sendable {
         }
         // HDR plane next to the frame it belongs to (same back buffer, same publish)
         var planeCopy: PlaneCopy?
-        if wantPlane, let h = hdrSession { planeCopy = copyHDRPlane(target, backIndex: backIndex, session: h) }
+        if wantPlane, let src = hdrSource { planeCopy = copyHDRPlane(target, backIndex: backIndex, source: src) }
 
         pthread_mutex_lock(mutex)
         if wantPlane || target.hdrPlaneKey != nil { applyPlaneCopyLocked(planeCopy, to: target, backIndex: backIndex) }
@@ -1378,7 +1376,7 @@ final class MetalRenderer: @unchecked Sendable {
     /// Adds this frame's rectangles to the painted coverage of each paint target of a pending
     /// desktop: the area of the union painted so far, so the same strip repainted nine times is
     /// still one strip (`NARU_REGION_V2=0`: the old sum of areas, which read it as nine).
-    static func notePainted(_ changed: [naru_rect], targets: [PixelRect], painted: inout [RectSet],
+    static func notePainted(_ changed: [DirtyRect], targets: [PixelRect], painted: inout [RectSet],
                             covered: inout [Int]) {
         for (i, t) in targets.enumerated() {
             let area = IntRect(x: t.x, y: t.y, width: t.width, height: t.height)
@@ -1680,7 +1678,7 @@ final class MetalRenderer: @unchecked Sendable {
 }
 
 extension InterpRect {
-    init(_ r: naru_rect) {
+    init(_ r: DirtyRect) {
         self.init(x: Int(r.x), y: Int(r.y), width: Int(r.w), height: Int(r.h))
     }
 }

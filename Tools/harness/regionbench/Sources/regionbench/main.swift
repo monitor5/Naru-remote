@@ -29,10 +29,10 @@ struct RNG {
     mutating func int(_ n: Int) -> Int { Int(next() % UInt64(n)) }
 }
 
-@inline(never) func sink(_ v: [naru_rect]) -> Int { v.count }
+@inline(never) func sink(_ v: [DirtyRect]) -> Int { v.count }
 
 /// Median µs per call of `calls` (each a (stale, mine) pair), 7 runs of ≥ 20 ms.
-func time(_ calls: [([naru_rect], [naru_rect])], _ f: ([naru_rect], [naru_rect]) -> [naru_rect]) -> Double {
+func time(_ calls: [([DirtyRect], [DirtyRect])], _ f: ([DirtyRect], [DirtyRect]) -> [DirtyRect]) -> Double {
     var runs: [Double] = []
     var acc = 0
     for _ in 0..<7 {
@@ -50,11 +50,11 @@ func time(_ calls: [([naru_rect], [naru_rect])], _ f: ([naru_rect], [naru_rect])
     return runs.sorted()[3]
 }
 
-func same(_ a: [naru_rect], _ b: [naru_rect]) -> Bool {
+func same(_ a: [DirtyRect], _ b: [DirtyRect]) -> Bool {
     a.count == b.count && zip(a, b).allSatisfy { $0.x == $1.x && $0.y == $1.y && $0.w == $1.w && $0.h == $1.h }
 }
 
-func row(_ name: String, _ calls: [([naru_rect], [naru_rect])]) {
+func row(_ name: String, _ calls: [([DirtyRect], [DirtyRect])]) {
     for (s, m) in calls where !same(MetalRenderer.catchUpReference(s, coveredBy: m), MetalRenderer.catchUpRegion(s, coveredBy: m)) {
         print("MISMATCH in \(name)"); exit(1)
     }
@@ -68,8 +68,8 @@ var g = RNG(s: 42)
 let sizes = (ProcessInfo.processInfo.environment["SIZES"] ?? "96,420,1000,4000").split(separator: ",").map { Int($0)! }
 for n in sizes {
     let cols = n <= 16 ? 4 : n <= 96 ? 12 : n <= 420 ? 30 : n <= 1000 ? 40 : 80
-    var grid: [naru_rect] = []
-    for i in 0..<n { grid.append(naru_rect(x: Int32((i % cols) * 64), y: Int32((i / cols) * 64), w: 64, h: 64)) }
+    var grid: [DirtyRect] = []
+    for i in 0..<n { grid.append(DirtyRect(x: Int32((i % cols) * 64), y: Int32((i / cols) * 64), w: 64, h: 64)) }
     var shuffled = grid
     for i in stride(from: shuffled.count - 1, to: 0, by: -1) { shuffled.swapAt(i, g.int(i + 1)) }
     let missing = grid.filter { _ in g.int(10) != 0 }
@@ -87,13 +87,13 @@ for n in sizes {
 for a in CommandLine.arguments.dropFirst() where a.hasPrefix("dump=") {
     let path = String(a.dropFirst(5))
     guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { print("cannot read \(path)"); continue }
-    func parse(_ s: Substring) -> [naru_rect] {
+    func parse(_ s: Substring) -> [DirtyRect] {
         s.split(separator: ";").map { p in
             let v = p.split(separator: ",").map { Int32($0)! }
-            return naru_rect(x: v[0], y: v[1], w: v[2], h: v[3])
+            return DirtyRect(x: v[0], y: v[1], w: v[2], h: v[3])
         }
     }
-    let calls = text.split(separator: "\n").map { line -> ([naru_rect], [naru_rect]) in
+    let calls = text.split(separator: "\n").map { line -> ([DirtyRect], [DirtyRect]) in
         let parts = line.split(separator: "|", omittingEmptySubsequences: false)
         return (parse(parts[0]), parse(parts[1]))
     }

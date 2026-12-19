@@ -1,6 +1,5 @@
 import Foundation
 import NaruCore
-import NaruEngine
 import QuartzCore
 import os
 
@@ -140,7 +139,7 @@ final class FrameSignal: @unchecked Sendable {
     }
 
     /// Any thread: these framebuffer rectangles changed; wakes the views that sample them.
-    func contentChanged(rects: [naru_rect]) {
+    func contentChanged(rects: [DirtyRect]) {
         for t in taps.withLock({ $0 }) {
             guard let r = t.region.withLock({ $0 }) else { mark(t); continue }
             if rects.contains(where: { Int($0.x) < r.maxX && r.x < Int($0.x) + Int($0.w)
