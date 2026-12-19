@@ -300,19 +300,27 @@ final class RDPSession: @unchecked Sendable {
     }
 
     @MainActor func mouseMove(_ x: Int32, _ y: Int32) {
-        if let h = handle { naru_send_mouse_move(h, x, y); Self.inputCountsForTest.moves += 1; Self.inputCountsForTest.lastMove = (x, y) }
+        guard let h = handle else { return }
+        naru_send_mouse_move(h, x, y)
+        #if DEBUG
+        Self.inputCountsForTest.moves += 1
+        Self.inputCountsForTest.lastMove = (x, y)
+        #endif
     }
 
     /// Input actually handed to the engine (tests: pointer over the connection bar must not count).
+    /// Recorded in debug builds only (tests and harnesses build debug): a release build does not
+    /// pay for it on every pointer move (architecture.md §6 latent bug 13).
     @MainActor static var inputCountsForTest: (moves: Int, buttons: Int, lastMove: (Int32, Int32)) = (0, 0, (0, 0))
     @MainActor static var lastButtonForTest: (Int32, Int32) = (0, 0)
 
     @MainActor func mouseButton(_ button: naru_button, down: Bool, _ x: Int32, _ y: Int32) {
-        if let h = handle {
-            naru_send_mouse_button(h, button, down, x, y)
-            Self.inputCountsForTest.buttons += 1
-            Self.lastButtonForTest = (x, y)
-        }
+        guard let h = handle else { return }
+        naru_send_mouse_button(h, button, down, x, y)
+        #if DEBUG
+        Self.inputCountsForTest.buttons += 1
+        Self.lastButtonForTest = (x, y)
+        #endif
     }
 
     @MainActor func mouseWheel(_ delta: Int32, horizontal: Bool, _ x: Int32, _ y: Int32) {
