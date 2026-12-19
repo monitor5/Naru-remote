@@ -20,7 +20,7 @@ and are in the `LICENSES/` folder of the source tree; the app shows this file un
 - Copyright © the FreeRDP authors and contributors.
 - Modifications (Apache-2.0 §4b): Naru's engine is **not** the unmodified FreeRDP. It is built
   from the tag plus the patches in `patches/` of the Naru source tree; `patches/README.md`
-  lists them and each patch file states what it changes. FreeRDP ships no `NOTICE` file. Parts of `Sources/NaruRDP` are
+  lists them and each patch file states what it changes. FreeRDP ships no `NOTICE` file. Parts of `Sources/NaruEngine` are
   adapted from FreeRDP's `client/Sample`, `client/SDL` and `client/common` (Apache-2.0).
 
 ## OpenSSL 3.6.5

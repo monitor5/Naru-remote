@@ -4,7 +4,7 @@
 
 import CoreGraphics
 import Foundation
-import NaruModel
+import NaruCore
 
 // MARK: - actions and shortcuts
 
@@ -214,7 +214,7 @@ struct EdgeRevealDetector: Sendable {
 enum LinkGrade: String, Sendable {
     case good, fair, poor, unknown
 
-    /// Same thresholds as adaptive Retina: both use NaruModel.LinkPolicy.
+    /// Same thresholds as adaptive Retina: both use NaruCore.LinkPolicy.
     static func grade(rttMs: Int?, bandwidthKbps: Int?, fps: Double?, decodeMs: Double?) -> LinkGrade {
         guard rttMs != nil || bandwidthKbps != nil || fps != nil else { return .unknown }
         switch LinkPolicy.grade(rttMs: rttMs ?? 0, bandwidthKbps: bandwidthKbps ?? 0, fps: fps ?? 0, decodeMs: decodeMs ?? 0) {

@@ -1,7 +1,8 @@
 import CoreVideo
 import Foundation
 import Metal
-import NaruRDP
+import NaruCore
+import NaruEngine
 import QuartzCore
 
 /// Owns the GPU copy of the remote framebuffer and draws it.

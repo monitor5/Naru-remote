@@ -110,7 +110,7 @@ far more code for the same device-access limits.
    ~2000×/s for the whole session. Measured CPU of a 10 s session with the channel loaded ≈ without it.
 
 ## App side
-- Model (`Sources/NaruModel/ConnectionProfile.swift`): `ConnectionProfile.usb: USBRedirectionSettings`
+- Model (`Sources/NaruCore/ConnectionProfile.swift`): `ConnectionProfile.usb: USBRedirectionSettings`
   { `mode` off|selected, `devices: [USBDeviceSelection]` (vendorID, productID, serial, name), `redirectNewDevices` }.
   Put on the profile, not inside `RedirectionSettings`, because RedirectionSettings uses synthesized Codable
   (a new key would break older libraries) and the redirection agent is editing it; decoding is tolerant

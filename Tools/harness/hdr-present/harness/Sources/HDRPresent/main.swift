@@ -7,8 +7,8 @@
 import AppKit
 import HDRFeed
 @preconcurrency import Metal
-import NaruModel
-import NaruRDP
+import NaruCore
+import NaruEngine
 @testable import NaruSession
 
 setvbuf(stdout, nil, _IOLBF, 0)

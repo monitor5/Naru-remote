@@ -7,7 +7,7 @@ set -euo pipefail
 mkdir -p "$WORK/gen"
 ROOT="$ROOT" WORK="$WORK" python3 - <<'PY'
 import os
-s=open(os.environ["ROOT"]+"/Sources/NaruRDP/session/naru_session.c").read()
+s=open(os.environ["ROOT"]+"/Sources/NaruEngine/session/naru_session.c").read()
 old="""			naru_set_state(s, NARU_STATE_RECONNECTING, NULL);
 """
 new="""			naru_set_state(s, NARU_STATE_RECONNECTING, NULL);

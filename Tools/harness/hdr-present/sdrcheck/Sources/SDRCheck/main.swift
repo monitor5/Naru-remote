@@ -6,8 +6,8 @@
 // framebuffer and the layer is bgra8Unorm tagged sRGB.
 import AppKit
 @preconcurrency import Metal
-import NaruModel
-import NaruRDP
+import NaruCore
+import NaruEngine
 @testable import NaruSession
 
 setvbuf(stdout, nil, _IOLBF, 0)

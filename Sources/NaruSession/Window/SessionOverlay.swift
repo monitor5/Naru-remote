@@ -1,4 +1,5 @@
 import AppKit
+import NaruCore
 import SwiftUI
 
 // MARK: - Connection overlay (connecting / reconnecting / disconnected)
@@ -269,9 +270,6 @@ struct CertificateSheet: View {
         }
     }
 }
-
-/// Swift-side mirror of `naru_cert_decision`.
-enum CertDecision { case reject, trustOnce, trustAlways }
 
 // MARK: - Connection HUD
 

@@ -1,5 +1,5 @@
 import Foundation
-import NaruModel
+import NaruCore
 
 /// Every user-visible string of the library UI, in one place. English is the built-in
 /// value. Lookup order: a `Localizable.strings` in the app bundle (e.g. `ko.lproj`) by key,

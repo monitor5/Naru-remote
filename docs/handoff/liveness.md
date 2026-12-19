@@ -8,9 +8,9 @@ No engine patch was needed: everything uses public FreeRDP API (`freerdp_set_io_
 
 | File | What |
 |---|---|
-| `Sources/NaruRDP/naru_liveness.c/.h` (new) | Detection (protocol-thread tick), watchdog thread (attempt deadlines), our reconnect loop, network events, stats |
-| `Sources/NaruRDP/naru_input.c/.h` (new) | Input ring overflow policy plus the "sent state" of held keys and buttons (pure logic, unit-tested) |
-| `Sources/NaruRDP/naru_session.c` | Hooks, each marked `liveness` / `input safety`: init/destroy, watchdog start, pre_connect, prompts excluded from deadlines, the main loop (finite wait + tick, our reconnect loop when the switch is on), first-connect deadline, push/drain/discard via naru_input |
+| `Sources/NaruEngine/naru_liveness.c/.h` (new) | Detection (protocol-thread tick), watchdog thread (attempt deadlines), our reconnect loop, network events, stats |
+| `Sources/NaruEngine/naru_input.c/.h` (new) | Input ring overflow policy plus the "sent state" of held keys and buttons (pure logic, unit-tested) |
+| `Sources/NaruEngine/naru_session.c` | Hooks, each marked `liveness` / `input safety`: init/destroy, watchdog start, pre_connect, prompts excluded from deadlines, the main loop (finite wait + tick, our reconnect loop when the switch is on), first-connect deadline, push/drain/discard via naru_input |
 | `naru_internal.h`, `naru_stats.c` | `struct naru_liveness* live`, `input_sent`, queue counters; `naru_session_get_stats` fills the new fields |
 | `include/NaruRDP.h` (append-only) | `naru_disconnect_info.network_failure`; `naru_stats` 5th revision (`last_rx_ms_ago`, `probe_rtt_ms`, `liveness_state`) and 6th (`input_queue_len/max`, `input_wait_max_ms`, `input_dropped`, `input_evicted`, `input_resyncs`); `naru_liveness_info` + `naru_session_get_liveness`; `naru_net_event` + `naru_session_network_event`; `naru_liveness_is_enabled` |
 | `Sources/NaruSession/NetworkMonitor.swift` (new) | `NWPathMonitor` (default path, any interface) + NSWorkspace sleep/wake, classified into up / down / changed / sleep / wake, delivered on main |

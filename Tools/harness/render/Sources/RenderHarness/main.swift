@@ -9,8 +9,8 @@
 // Prints one "RESULT {json}" line per measurement.
 import AppKit
 import Metal
-import NaruModel
-import NaruRDP
+import NaruCore
+import NaruEngine
 @testable import NaruSession
 
 setvbuf(stdout, nil, _IOLBF, 0)

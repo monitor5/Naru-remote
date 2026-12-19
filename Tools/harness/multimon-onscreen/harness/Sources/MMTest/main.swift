@@ -11,8 +11,8 @@
 //                                   (unplug / re-plug / a third virtual display), ⌃⌥⌘D, ⌃⌥⌘F
 import AppKit
 import Metal
-import NaruModel
-import NaruRDP
+import NaruCore
+import NaruEngine
 @testable import NaruSession
 
 setvbuf(stdout, nil, _IOLBF, 0)

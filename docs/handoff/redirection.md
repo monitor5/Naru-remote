@@ -39,7 +39,7 @@ Deliverables:
   - `tests/perf.py`: throughput and 10k listing.
 - `asan-build.sh`: the same engine built with AddressSanitizer, plus an ASan naru-probe.
 - `swift/model-test.swift`: unit checks for the new model code. Build with
-  `swiftc Sources/NaruModel/*.swift model-test.swift`.
+  `swiftc Sources/NaruCore/*.swift model-test.swift`.
 - `b/`: part B: `avserver.c` (rdpsnd, audin, rdpecam and SCARD ioctls) and scripts.
   `b/FINDINGS.md` has the full evidence.
 
@@ -215,7 +215,7 @@ CUPS (discovered printers).
 Note: FreeRDP adds a "fake" rdpsnd whenever rdpdr is loaded, even in "remote" or "off" mode. This is
 harmless.
 
-## Requests (C facade / session layer; I did not edit Sources/NaruRDP or Sources/NaruSession)
+## Requests (C facade / session layer; I did not edit Sources/NaruEngine or Sources/NaruSession)
 1. **Swap the live engine with 0005 before shipping the external-drives toggle.** Until then hide the
    toggle: with upstream FreeRDP, `/drive:hotplug,*` shares `/`.
 2. **Missing shared folders at connect (session layer):** before connecting, call

@@ -14,12 +14,13 @@ let package = Package(
     platforms: [.macOS(.v14)],
     targets: [
         .binaryTarget(name: "FreeRDP", path: "Frameworks/FreeRDP.xcframework"),
-        .target(name: "NaruRDP", dependencies: ["FreeRDP"], path: "Sources/NaruRDP",
+        .target(name: "NaruEngine", dependencies: ["FreeRDP"], path: "Sources/NaruEngine",
                 cSettings: [.headerSearchPath("session"), .headerSearchPath("input"), .headerSearchPath("graphics"), .headerSearchPath("clipboard"), .headerSearchPath("channels"), .unsafeFlags(["-Wno-deprecated-declarations", "-fobjc-arc"])],
                 linkerSettings: ["z", "cups"].map { .linkedLibrary($0) } + fw.map { .linkedFramework($0) }),
-        .target(name: "NaruModel", path: "Sources/NaruModel"),
-        .target(name: "NaruSession", dependencies: ["NaruRDP", "NaruModel"], path: sessionPath),
-        .executableTarget(name: "UploadBench", dependencies: ["NaruSession", "NaruModel", "NaruRDP"],
+        .target(name: "NaruCore", path: "Sources/NaruCore"),
+        .target(name: "NaruHostTuning", dependencies: ["NaruCore"], path: "Sources/NaruHostTuning"),
+        .target(name: "NaruSession", dependencies: ["NaruEngine", "NaruCore", "NaruHostTuning"], path: sessionPath),
+        .executableTarget(name: "UploadBench", dependencies: ["NaruSession", "NaruCore", "NaruEngine"],
                           path: "Sources/UploadBench"),
     ]
 )

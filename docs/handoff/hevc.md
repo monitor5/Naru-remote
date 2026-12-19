@@ -73,14 +73,14 @@ prefix, as Windows sends it.
 
 - Not a FreeRDP patch. FreeRDP exports `freerdp_set_image_scaling_function()` (color.c); once a
   function is registered `freerdp_image_scaling_supported()` is TRUE and rdpgfx offers the 10.7+/11.x
-  capsets. `Sources/NaruRDP/naru_image_scale.c` implements the scaler (same-size = FreeRDP's own
+  capsets. `Sources/NaruEngine/naru_image_scale.c` implements the scaler (same-size = FreeRDP's own
   copy; else vImage Lanczos via `naru_vimage.c`, kept apart because Accelerate's headers clash with
   WinPR's) and `naru_register_image_scaler()` is called from `naru_global_init()` in naru_session.c
   (already wired, before any session). Unit test `harness/scaler_test.c`: 0 failures under ASan.
   Complete; no `patches/0003` needed.
 - Still required for HEVC to be OFFERED: `FreeRDP_GfxCodecHEVC` (default FALSE). FreeRDP's option is
   `/gfx:...,HEVC:on` (sets HEVC + HEVC444) or `HEVC:i420` / `HEVC:i444` (needs WITH_GFX_AZURE, which
-  both the live and staged engines have). **`Sources/NaruModel/ConnectionArguments.swift` does not
+  both the live and staged engines have). **`Sources/NaruCore/ConnectionArguments.swift` does not
   emit it** (codec `.auto` -> `/gfx:AVC444:on,AVC420:on,progressive:on,RFX:on`). I did not change it
   (app policy, outside my files): add `,HEVC:on` to the `.auto` string once the staged engine is
   live. With the current live engine the flag is harmless (rdpgfx logs "decoder does not support it.
@@ -172,7 +172,7 @@ someone sets up provider loading by config. Not fixed (build-deps.sh is not mine
 1. Make sure no build is linking (other agents).
 2. `cd "$R" && mv Frameworks/FreeRDP.xcframework build/FreeRDP.xcframework.prev-0348 && cp -R build/xcframework-next/FreeRDP.xcframework Frameworks/`
 3. `swift package clean` (or delete `.build`) - SwiftPM caches the binary target; then `swift build`.
-4. Optional: add `,HEVC:on` to the `.auto` gfx string in `Sources/NaruModel/ConnectionArguments.swift`.
+4. Optional: add `,HEVC:on` to the `.auto` gfx string in `Sources/NaruCore/ConnectionArguments.swift`.
 5. Rollback: swap the directories back.
 Future rebuilds of the live one: plain `scripts/build-freerdp.sh` (it now patches a copy).
 

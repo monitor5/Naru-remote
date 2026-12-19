@@ -13,7 +13,7 @@ touched. Measurements: §6. Open: §3.5, §5.
 |---|---|---|
 | FreeRDP patch | `patches/0011-videotoolbox-colour-metadata.patch` (needs 0001 + 0004; applies after 0001–0010) | done |
 | Staged engine | `build/xcframework-colour/FreeRDP.xcframework` (all 10 client patches via `scripts/build-freerdp.sh`, log `build/hdr-tests/staged-build.log`) | built, verified |
-| Facade | `Sources/NaruRDP/naru_colour.c` / `naru_colour.h` (new), `NaruRDP.h` section "colour / HDR", marked hooks in `naru_stats.c` and `naru_session.c` | done; compiles against current and staged engine |
+| Facade | `Sources/NaruEngine/naru_colour.c` / `naru_colour.h` (new), `NaruRDP.h` section "colour / HDR", marked hooks in `naru_stats.c` and `naru_session.c` | done; compiles against current and staged engine |
 | Profile setting | `DisplaySettings.hdr` (`.auto` / `.off`), Advanced-tab picker, en/ko strings | done; not yet sent to sessions (renderer step) |
 | Tests | `build/hdr-tests/run-colour.sh` (reruns everything), `colourtest.m`, `mk-colourtest.sh`; `run-colour.log`, `logs/` | PASS |
 | Real Windows | `Tools/winhost/logs/colour-{staged,current}.log`, `Tools/winhost/colour-*.png` | done (§6.5) |
@@ -179,7 +179,7 @@ Result: content up to 183 nits is reproduced exactly; 203 nits (UI white of an H
 - `h26X_decompress`: the HDR branch comes before the existing 4:4:4 / Metal / CPU branches and is only taken for paths ≥ 2,
   so every RDP-path frame runs exactly the old code (one extra compare).
 
-### 3.2 C facade (`Sources/NaruRDP/naru_colour.c`, `NaruRDP.h` section "colour / HDR")
+### 3.2 C facade (`Sources/NaruEngine/naru_colour.c`, `NaruRDP.h` section "colour / HDR")
 
 ```c
 typedef enum { NARU_COLOUR_PATH_NONE, NARU_COLOUR_PATH_RDP, NARU_COLOUR_PATH_SDR_GAMUT, NARU_COLOUR_PATH_HDR_TONEMAP } naru_colour_path;

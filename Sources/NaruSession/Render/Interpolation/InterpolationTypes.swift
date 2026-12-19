@@ -5,7 +5,7 @@ import Foundation
 // to stay clear of FrameStats / FitGeometry / FrameSignal in the session layer).
 
 /// How many output frames per source frame. Mirrors `PerformanceSettings.FrameInterpolation`
-/// (NaruModel) without depending on it: `InterpolationMode(multiplier: setting.multiplier)`.
+/// (NaruCore) without depending on it: `InterpolationMode(multiplier: setting.multiplier)`.
 enum InterpolationMode: Equatable, Sendable {
     case off
     /// Fill up to the fastest attached display's refresh rate (capped at 4×).
@@ -13,7 +13,7 @@ enum InterpolationMode: Equatable, Sendable {
     /// Fixed multiple (2…4), capped at the display rate.
     case fixed(Int)
 
-    /// `multiplier` as defined by NaruModel: nil = auto, 1 = off, n = fixed.
+    /// `multiplier` as defined by NaruCore: nil = auto, 1 = off, n = fixed.
     init(multiplier: Int?) {
         switch multiplier {
         case nil: self = .auto

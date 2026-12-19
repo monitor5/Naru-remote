@@ -1,5 +1,5 @@
 import AppKit
-import NaruModel
+import NaruCore
 import SwiftUI
 
 /// The library's public face: the app target calls exactly this.

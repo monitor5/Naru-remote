@@ -4,7 +4,7 @@
 //   NARU_REGION_VERIFY=1     run both catchUpRegion and catchUpReference on every call and count
 //                            calls whose results differ (`RegionDebug.counters`; must stay 0).
 import Foundation
-import NaruRDP
+import NaruEngine
 
 enum RegionDebug {
     static let dumpPath = ProcessInfo.processInfo.environment["NARU_REGION_DUMP"]

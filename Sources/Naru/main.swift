@@ -2,12 +2,12 @@
 // The app target only wires the pieces together:
 //   NaruLibraryUI  (connection list, editor, Keychain, .rdp import)
 //   NaruSession    (session windows, Metal renderer, input)
-//   NaruRDP        (C facade over FreeRDP)
+//   NaruEngine     (C facade over FreeRDP)
 
 import AppKit
 import NaruLibraryUI
-import NaruModel
-import NaruRDP
+import NaruCore
+import NaruEngine
 import NaruSession
 
 @MainActor

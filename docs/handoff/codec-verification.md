@@ -89,7 +89,7 @@
 - 참고: 클라이언트는 서버가 확정한 flag만 보고 HEVC를 허용한다(광고 안 한 HEVC도 받아들임, `rdpgfx_main.c:819-838`). 디코드 가능하므로 관용으로 두었다.
 
 ## 4. HEVC 크기 정책 (roadmap WP6)
-- 새 파일 `Sources/NaruModel/HostCodecMemory.swift`: 호스트(host:port)별 "HEVC를 보냄" 30일 기억(UserDefaults), AV1 실패 7일 기억, `Codec.allowsVideoCodec` / `offersHEVC`.
+- 새 파일 `Sources/NaruCore/HostCodecMemory.swift`: 호스트(host:port)별 "HEVC를 보냄" 30일 기억(UserDefaults), AV1 실패 7일 기억, `Codec.allowsVideoCodec` / `offersHEVC`.
 - `SessionWindowController.swift` 변경(정확히):
   1. `codecAllowsH264` → `profile.performance.codec.allowsVideoCodec`(새 값 포함).
   2. 새 `hevcSession`: 연결 중이면 stats 코덱이 "HEVC…"인지, 연결 전이면 HEVC를 광고하는 설정이고 이 호스트가 HEVC를 보낸 기록이 있는지.

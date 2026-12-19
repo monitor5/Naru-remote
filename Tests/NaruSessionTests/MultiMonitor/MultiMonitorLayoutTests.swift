@@ -1,4 +1,5 @@
 import XCTest
+@testable import NaruCore
 @testable import NaruSession
 
 /// The real arrangement of the test Mac (2026-12-17), from NSScreen/CoreGraphics:

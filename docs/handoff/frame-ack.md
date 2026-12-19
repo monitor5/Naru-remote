@@ -4,7 +4,7 @@
 상태: **마감**(Rev.1 범위 축소 지시). 기본값은 **꺼짐**(`NARU_FRAMEACK_DEFAULT_POLICY = NARU_FRAMEACK_OFF`, 오케스트레이터가 정함). 꺼짐이면 동작은 이전과 같다(아래 §2 "꺼짐일 때").
 
 ## 0. 요약
-- **엔진 패치 0018 은 만들지 않았다.** FreeRDP 의 공개 콜백(`RdpgfxClientContext.OnOpen` 의 `do_frame_acks`, `FrameAcknowledge`)만으로 파사드가 ACK 를 완전히 넘겨받을 수 있었다. 새 파일 `Sources/NaruRDP/naru_frameack.c` + 작은 훅들. `vendor/`, `patches/`, `Frameworks/` 는 손대지 않았다.
+- **엔진 패치 0018 은 만들지 않았다.** FreeRDP 의 공개 콜백(`RdpgfxClientContext.OnOpen` 의 `do_frame_acks`, `FrameAcknowledge`)만으로 파사드가 ACK 를 완전히 넘겨받을 수 있었다. 새 파일 `Sources/NaruEngine/naru_frameack.c` + 작은 훅들. `vendor/`, `patches/`, `Frameworks/` 는 손대지 않았다.
 - **시험대(FreeRDP shadow, 미확인 프레임 한도 8)** [측정, 작은 갱신 1080p60, TCP]:
 
 | RTT | 기본(off) fps · 간격 p95 · 지연 p50/p95 | suspend | auto |
@@ -49,7 +49,7 @@
 - **모르는 것**: Windows 에 ACK 창이 있는지, 있으면 N 이 얼마인지(움직이는 화면이 필요해 못 쟀다), SUSPEND 를 따르는지, 대역이 좁을 때 스스로 비트레이트를 낮춰 큐를 막는지.
 
 ## 2. 구현 (파사드, 엔진 패치 없음)
-- `Sources/NaruRDP/naru_frameack.c` (신규), `naru_internal.h`(`naru_frameack_state`, 정책 상수, 세션 필드 1개), `naru_session.c` 두 줄(`/naru-frameack:` 인자 소비, 채널 연결 훅), `naru_stats.c` 한 줄(`naru_frameack_refresh`), `include/NaruRDP.h`(통계 4필드 append + `NARU_FRAMEACK_MODE_*`), `Tools/naru-probe/main.swift` 통계 줄에 `fack=정책/모드 sw= q=`.
+- `Sources/NaruEngine/naru_frameack.c` (신규), `naru_internal.h`(`naru_frameack_state`, 정책 상수, 세션 필드 1개), `naru_session.c` 두 줄(`/naru-frameack:` 인자 소비, 채널 연결 훅), `naru_stats.c` 한 줄(`naru_frameack_refresh`), `include/NaruRDP.h`(통계 4필드 append + `NARU_FRAMEACK_MODE_*`), `Tools/naru-probe/main.swift` 통계 줄에 `fack=정책/모드 sw= q=`.
 - 정책: `/naru-frameack:off|ack|early|suspend|auto`(`/naru-av1:` 과 같은 방식). 환경 변수 `NARU_FRAMEACK` 가 우선(킬 스위치 `NARU_FRAMEACK=off`). 기본은 `NARU_FRAMEACK_DEFAULT_POLICY`(지금 OFF). FreeRDP 의 `/gfx:frame-ack:off` 가 있으면 무조건 off.
   - `off`: 아무 래퍼도 걸지 않는다. **꺼짐일 때 동작은 이전과 같다**(통계 필드만 0/엔진 모드로 채워짐).
   - `ack`: 같은 ACK 를 파사드가 보냄(대조군; off 와 같은 결과 확인: RTT150 48.4 대 48.5 fps).

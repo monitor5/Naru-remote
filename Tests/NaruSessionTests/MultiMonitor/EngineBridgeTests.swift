@@ -1,4 +1,5 @@
 import XCTest
+@testable import NaruCore
 @testable import NaruSession
 
 /// MonitorEngineBridge: RemoteLayout -> engine monitors, report mapping, the live-layout heuristic

@@ -110,7 +110,7 @@ via Notepad in C:\NaruTest, image via Paint, small file via Explorer; Windows→
 `Set-Clipboard` one-liner + pbpaste/appclient; measure FormatDataResponse latency (WLog
 `prefetched text: N bytes in M ms` at DEBUG for com.naru.clipboard); save/restore both clipboards.
 
-## Files (all in `Sources/NaruRDP/`)
+## Files (all in `Sources/NaruEngine/`)
 
 | File | Role |
 |---|---|

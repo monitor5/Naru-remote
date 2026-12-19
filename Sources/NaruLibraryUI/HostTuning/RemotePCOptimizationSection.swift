@@ -1,4 +1,5 @@
-import NaruModel
+import NaruCore
+import NaruHostTuning
 import SwiftUI
 
 /// "Remote PC Optimization" in the profile editor's Performance tab (design-rdp-optimizer §2).

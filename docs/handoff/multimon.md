@@ -21,7 +21,7 @@ is its exact ordered plan against the code as of 08:45.
 STATUS (2026-12-17, phase 1 landed): geometry, per-monitor layout model, MonitorPlan,
 display observer, settings-UI layout editor and notch verification are in the tree and build;
 phase 2 (engine C API, windows, renderer/input) waits for the renderer/engine rework — exact
-patch plan in §8. Nothing under `Sources/NaruRDP`, `MetalRenderer.swift`,
+patch plan in §8. Nothing under `Sources/NaruEngine`, `MetalRenderer.swift`,
 `MetalDesktopView.swift`, `SessionWindowController.swift`, `RDPSession.swift`, `patches/` or
 `Frameworks/` was changed.
 
@@ -96,7 +96,7 @@ Shape:
 
 ## 2. User-facing modes, profile fields, runtime behaviour
 
-### Profile model (landed: `Sources/NaruModel/ConnectionProfile.swift`)
+### Profile model (landed: `Sources/NaruCore/ConnectionProfile.swift`)
 An explicit per-profile layout, one entry per remote monitor (or per display for split ones):
 ```swift
 public enum MonitorMode: String { case single, multi }      // DisplaySettings.monitorMode, default .single
@@ -237,7 +237,7 @@ for the manual “Refresh Displays” menu item. On a report the session recompu
 
 ## 3. Geometry
 
-Source and tests: `build/multimon-tests/geom/` (copy the source into `Sources/NaruModel/` or a
+Source and tests: `build/multimon-tests/geom/` (copy the source into `Sources/NaruCore/` or a
 new `Sources/NaruMultiMon/` target when implementing; it has no dependencies).
 
 API:
@@ -551,11 +551,11 @@ at (-1920,249)):
 `build/multimon-tests/geom` — its sources are relative symlinks to the real files)
 | File | What |
 |---|---|
-| `Sources/NaruSession/MultiMonitor/MultiMonitorLayout.swift` | geometry (slots: displays, columns, windows) |
-| `Sources/NaruSession/MultiMonitor/MonitorPlan.swift` | profile entries + connected displays → slots, fallbacks |
+| `Sources/NaruCore/MultiMonitor/MultiMonitorLayout.swift` | geometry (slots: displays, columns, windows) |
+| `Sources/NaruCore/MultiMonitor/MonitorPlan.swift` | profile entries + connected displays → slots, fallbacks |
 | `Sources/NaruSession/MultiMonitor/DisplayArrangement.swift` | NSScreen → LocalDisplay; DisplayArrangementObserver |
-| `Sources/NaruModel/SettledChangeDetector.swift` | settling detector + DisplayChangeTriggers (notification + CG callback) |
-| `Sources/NaruModel/ConnectionProfile.swift` | `monitorMode`, `monitors: [MonitorEntry]`, `useNotchArea`, `MonitorEntry`, `FailableDecodable` |
+| `Sources/NaruCore/SettledChangeDetector.swift` | settling detector + DisplayChangeTriggers (notification + CG callback) |
+| `Sources/NaruCore/ConnectionProfile.swift` | `monitorMode`, `monitors: [MonitorEntry]`, `useNotchArea`, `MonitorEntry`, `FailableDecodable` |
 | `Sources/NaruLibraryUI/DisplayChooser.swift` | layout editor, miniature, DisplayInventoryMonitor |
 | `Sources/NaruLibraryUI/ProfileEditor.swift` | `DisplaysSection` in the Display tab; validation line |
 | `Sources/NaruLibraryUI/Strings.swift`, `KoreanStrings.swift` | strings above |
@@ -742,11 +742,11 @@ borderless window as multi-monitor. Phase-2 hook-up steps C1–C6 there compleme
 ### Files
 | File | What |
 |---|---|
-| `Sources/NaruRDP/naru_monitors.c` (new) | the whole feature; pure part (validate / fit / evaluate) first, `#ifndef NARU_MONITORS_PURE_ONLY` engine part after |
-| `Sources/NaruRDP/include/NaruRDP.h` | section `/* ---- monitors ---- */` (additive, before "misc") |
-| `Sources/NaruRDP/naru_internal.h` | `naru_monitor_state` + `struct naru_session.mon` (appended) + hook prototypes |
-| `Sources/NaruRDP/naru_session.c` | 9 one-line hooks, each commented `/* monitors */` (below) |
-| `Sources/NaruSession/MultiMonitor/MonitorEngineBridge.swift` (new) | `EngineMonitor`, `ServerMonitorLayout`, `MonitorEngineBridge` (RemoteLayout → C, report → Swift, Windows live-layout heuristic) |
+| `Sources/NaruEngine/naru_monitors.c` (new) | the whole feature; pure part (validate / fit / evaluate) first, `#ifndef NARU_MONITORS_PURE_ONLY` engine part after |
+| `Sources/NaruEngine/include/NaruRDP.h` | section `/* ---- monitors ---- */` (additive, before "misc") |
+| `Sources/NaruEngine/naru_internal.h` | `naru_monitor_state` + `struct naru_session.mon` (appended) + hook prototypes |
+| `Sources/NaruEngine/naru_session.c` | 9 one-line hooks, each commented `/* monitors */` (below) |
+| `Sources/NaruCore/MultiMonitor/MonitorEngineBridge.swift` + `Sources/NaruSession/MultiMonitor/MonitorEngineBridge+Engine.swift` (C conversions) (new) | `EngineMonitor`, `ServerMonitorLayout`, `MonitorEngineBridge` (RemoteLayout → C, report → Swift, Windows live-layout heuristic) |
 | `Tools/naru-probe/main.swift` | `--monitors`, `--layout-at`, `--png-at`, `--check-at`, `--mouse-at`, `--run-at`, `--flood-at`, monitor report lines, `--hammer-all` also hammers the monitor API |
 | `patches/0007-disp-monitor-count.patch` | FreeRDP Display Control client header-length fix (staged: `build/xcframework-mm/FreeRDP.xcframework` = 0001,0003–0007; NOT in `Frameworks/`) |
 | `patches/testbench/0003-shadow-multimon.patch` | multi-monitor shadow test server (private build `build/freerdp-testbench-mm`, source copy `build/freerdp-testbench-mm-src`) |
@@ -971,7 +971,7 @@ Offscreen (screen locked; harness draws hidden windows with `MetalDesktopView.dr
 **Pending on-screen** (run `build/multimon-tests/onscreen/run-all.sh` when unlocked, ≤ 3 min): per-view presented fps at 120 Hz vs 60 Hz (offscreen links are throttled to ~4 fps while locked; an earlier unlocked run gave 60.7 / 57.3 fps from a 60-fps-limited server), real visibility/occlusion, presentation options, the connection bar per display (C4), the two full-screen runs.
 
 ### 14.7 Files changed in 2b
-`Sources/NaruSession/`: `MetalRenderer.swift`, `MetalDesktopView.swift`, `Support.swift`, `RDPSession.swift`, `SessionWindowController.swift`, `MonitorWindowController.swift` (new), `SessionMenu.swift` (front session incl. monitor windows), `Strings.swift`, `MultiMonitor/MultiMonitorLayout.swift` (codecLimits), `MultiMonitor/MonitorPlan.swift` (codecLimits), `MultiMonitor/DisplayArrangement.swift` (test override); `Resources/ko.lproj/Localizable.strings`; `Sources/NaruRDP/naru_session.c`, `naru_monitors.c`, `naru_internal.h`. Interpolation: only the §7k HUD call site.
+`Sources/NaruSession/`: `MetalRenderer.swift`, `MetalDesktopView.swift`, `Support.swift`, `RDPSession.swift`, `SessionWindowController.swift`, `MonitorWindowController.swift` (new), `SessionMenu.swift` (front session incl. monitor windows), `Strings.swift`, `MultiMonitor/MultiMonitorLayout.swift` (codecLimits), `MultiMonitor/MonitorPlan.swift` (codecLimits), `MultiMonitor/DisplayArrangement.swift` (test override); `Resources/ko.lproj/Localizable.strings`; `Sources/NaruEngine/naru_session.c`, `naru_monitors.c`, `naru_internal.h`. Interpolation: only the §7k HUD call site.
 
 ## 15. "All displays" mode (`MonitorMode.all`, 2026-12-17, as implemented)
 

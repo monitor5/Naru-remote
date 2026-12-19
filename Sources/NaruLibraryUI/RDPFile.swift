@@ -1,5 +1,5 @@
 import Foundation
-import NaruModel
+import NaruCore
 
 /// Reads and writes Microsoft `.rdp` files (`key:type:value` lines).
 enum RDPFile {

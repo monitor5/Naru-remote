@@ -1,5 +1,5 @@
 import AppKit
-import NaruModel
+import NaruCore
 
 /// Public entry point of the session layer: owns every session window and keeps
 /// `SessionHub.activeSessions` in sync.

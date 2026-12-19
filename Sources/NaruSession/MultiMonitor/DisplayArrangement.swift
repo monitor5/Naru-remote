@@ -10,7 +10,7 @@
 
 import AppKit
 import CoreGraphics
-import NaruModel
+import NaruCore
 
 enum DisplayArrangement {
     /// The current arrangement, in NSScreen order (main display first).

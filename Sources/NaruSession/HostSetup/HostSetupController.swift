@@ -8,8 +8,9 @@
 //  - shows the passive diagnosis once per session, ~10 s after connecting.
 
 import AppKit
-import NaruModel
-import NaruRDP
+import NaruCore
+import NaruHostTuning
+import NaruEngine
 
 @MainActor
 final class HostSetupController: NSObject, HostInputTarget, HostTuningRuntimeHost, NSWindowDelegate {

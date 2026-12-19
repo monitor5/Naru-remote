@@ -94,7 +94,7 @@ R="<project root>"   # path contains a space: always quote it
 cd "$R"
 # server binary (first time only; builds vendor/FreeRDP-udp + patches/testbench into build/freerdp-testbench)
 scripts/test-gfx-server.sh --build-only
-# bench client from the frozen snapshot build/bench/naru-src (drop NARU_BENCH_SNAPSHOT to re-snapshot Sources/NaruRDP)
+# bench client from the frozen snapshot build/bench/naru-src (drop NARU_BENCH_SNAPSHOT to re-snapshot Sources/NaruEngine)
 NARU_BENCH_SNAPSHOT=keep scripts/bench/build-client.sh
 # full matrix as run for this report (~70 min); ports 34320 (server) and 34321 (relay)
 python3 scripts/bench/bench.py --runs 3 --only ident
@@ -111,7 +111,7 @@ Raw logs (client/server WLog, per-frame timeline CSV, last frame PNG, relay coun
 partial run is kept in `build/bench/prev-run/`.
 
 Which Naru sources: the bench client is built from the **snapshot** `build/bench/naru-src` (taken
-2026-12-17 04:29, already containing the `naru_stats` API), not from the live `Sources/NaruRDP`
+2026-12-17 04:29, already containing the `naru_stats` API), not from the live `Sources/NaruEngine`
 which other agents are editing (it differs in `naru_internal.h` and `naru_stats.c`). Linked
 against the app's `Frameworks/FreeRDP.xcframework` (static FreeRDP 3.34.2).
 

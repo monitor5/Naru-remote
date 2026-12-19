@@ -8,7 +8,7 @@
 // Synthetic: N 64-px tiles (stale = the same N tiles, as the review measured) in four orders;
 // "missing" drops 10 % of this frame's tiles. Prints the median µs per call of 7 timed runs.
 import Foundation
-import NaruRDP
+import NaruEngine
 @testable import NaruSession
 
 setvbuf(stdout, nil, _IOLBF, 0)

@@ -1,5 +1,6 @@
 import AppKit
-import NaruModel
+import NaruCore
+import NaruHostTuning
 import SwiftUI
 
 /// Installs the flow sheet factory so the session layer can present it without importing NaruLibraryUI.

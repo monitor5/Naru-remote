@@ -5,7 +5,7 @@ warnings from the engine files; `clang -Wall -Wextra` on naru_session.c / naru_s
 matrix is clean. Paths are relative to the project root unless they are absolute.
 
 Files changed:
-- `Sources/NaruRDP/naru_session.c`, `naru_stats.c`, `naru_internal.h`, `include/NaruRDP.h`
+- `Sources/NaruEngine/naru_session.c`, `naru_stats.c`, `naru_internal.h`, `include/NaruRDP.h`
 - `Sources/NaruSession/KeyboardTranslator.swift`: F15 → Pause
 - `Sources/NaruSession/RDPSession.swift`: `setOutputSuppressed` no longer requires CONNECTED
 - `Tools/naru-probe/main.swift`: new stats fields, `--hammer-all`, `--suppress-at`, thread count at exit

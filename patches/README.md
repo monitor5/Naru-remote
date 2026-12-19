@@ -177,7 +177,7 @@ On top of 0001: a VideoToolbox HEVC Main 4:2:0 *encoder*, so a locally built sha
 FreeRDP only advertises the RDPGFX 10.7+/11.x capsets (and therefore HEVC) when
 `freerdp_image_scaling_supported()` is TRUE. With `WITH_SWSCALE=OFF` / `WITH_CAIRO=OFF` that needs a
 scaler registered at run time with the public `freerdp_set_image_scaling_function()`. Naru does
-that in `Sources/NaruRDP/naru_image_scale.c` (`naru_register_image_scaler()`, called from
+that in `Sources/NaruEngine/naru_image_scale.c` (`naru_register_image_scaler()`, called from
 `naru_global_init()`), so no patch is required.
 
 ## 0007-disp-monitor-count.patch (client engine)

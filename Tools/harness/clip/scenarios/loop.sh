@@ -1,5 +1,5 @@
 #!/bin/bash
-# Loopback test: clip-server <-> harness (NaruRDP) on a named pasteboard.
+# Loopback test: clip-server <-> harness (NaruEngine) on a named pasteboard.
 # usage: loop.sh [harness-binary]
 . "$(dirname "$0")/../env.sh"; cd "$WORK"
 PORT=${PORT:-35200}

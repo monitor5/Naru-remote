@@ -1,6 +1,6 @@
 // swift-tools-version: 5.10
 // Session chrome screenshot/behaviour harness (docs/handoff/chrome.md). The chrome (Window/Chrome) now uses
-// NaruModel and KeyboardTables, so the harness links the whole NaruSession (symlinks into the repo, like the
+// NaruCore and KeyboardTables, so the harness links the whole NaruSession (symlinks into the repo, like the
 // other harnesses). Unit tests live in the root package (Tests/NaruSessionTests/Chrome). On-screen: ./run.sh --onscreen
 import PackageDescription
 let fw = ["Accelerate","AppKit","AudioToolbox","AVFoundation","Carbon","CoreAudio","CoreFoundation","CoreGraphics","CoreMedia","CoreVideo","ImageIO","IOKit","PCSC","Security","SystemConfiguration","UniformTypeIdentifiers","VideoToolbox","Metal","IOSurface"]
@@ -9,11 +9,12 @@ let package = Package(
     platforms: [.macOS(.v14)],
     targets: [
         .binaryTarget(name: "FreeRDP", path: "Frameworks/FreeRDP.xcframework"),
-        .target(name: "NaruRDP", dependencies: ["FreeRDP"], path: "Sources/NaruRDP",
+        .target(name: "NaruEngine", dependencies: ["FreeRDP"], path: "Sources/NaruEngine",
                 cSettings: [.headerSearchPath("session"), .headerSearchPath("input"), .headerSearchPath("graphics"), .headerSearchPath("clipboard"), .headerSearchPath("channels"), .unsafeFlags(["-Wno-deprecated-declarations", "-fobjc-arc"])],
                 linkerSettings: ["z","cups"].map { .linkedLibrary($0) } + fw.map { .linkedFramework($0) }),
-        .target(name: "NaruModel", path: "Sources/NaruModel"),
-        .target(name: "NaruSession", dependencies: ["NaruRDP", "NaruModel"], path: "Sources/NaruSession"),
-        .executableTarget(name: "ChromeHarness", dependencies: ["NaruSession", "NaruModel"], path: "Sources/ChromeHarness"),
+        .target(name: "NaruCore", path: "Sources/NaruCore"),
+        .target(name: "NaruHostTuning", dependencies: ["NaruCore"], path: "Sources/NaruHostTuning"),
+        .target(name: "NaruSession", dependencies: ["NaruEngine", "NaruCore", "NaruHostTuning"], path: "Sources/NaruSession"),
+        .executableTarget(name: "ChromeHarness", dependencies: ["NaruSession", "NaruCore"], path: "Sources/ChromeHarness"),
     ]
 )
