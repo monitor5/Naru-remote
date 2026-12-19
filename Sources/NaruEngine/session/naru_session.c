@@ -153,7 +153,15 @@ void naru_session_disconnect(naru_session* s)
 	if (!s)
 		return;
 	atomic_store(&s->user_abort, true);
+	/* input safety: queued input never goes out now (a push checks `connected` under the lock,
+	 * the drain pops under it). What the server was told is held stays in the sent state, for
+	 * naru_session_copy_held_input: a release still queued here (the view's focus-lost releases
+	 * right before a quiet reconnect) is sent by the next session instead. */
+	pthread_mutex_lock(&s->cmd.lock);
 	atomic_store(&s->connected, false);
+	s->cmd.head = s->cmd.count = 0;
+	s->cmd.resync_wanted = false;
+	pthread_mutex_unlock(&s->cmd.lock);
 	if (s->thread_started)
 		freerdp_abort_connect_context(s->context);
 	naru_cmd_wake(&s->cmd);

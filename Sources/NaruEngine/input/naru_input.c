@@ -8,7 +8,10 @@
  *  - a full ring never loses a release: moves go first, then older presses;
  *  - the protocol thread remembers what the server was told is held (sent state) and, after a
  *    reconnect, a discard or an overflow, sends the releases for it (and a focus-in so the
- *    lock keys match) before any new input.
+ *    lock keys match) before any new input;
+ *  - the sent state outlives the engine session: when the app replaces the session (quiet
+ *    reconnect, display-mode switch, network retry), the new one inherits it and releases it
+ *    once connected (naru_session_copy_held_input / naru_session_inherit_held_input).
  */
 #include <stdlib.h>
 #include <string.h>
@@ -238,6 +241,32 @@ void naru_input_sent_note(naru_input_sent* st, const naru_cmd* c)
 		default:
 			break;
 	}
+}
+
+void naru_input_sent_inherit(naru_input_sent* dst, const naru_input_sent* src)
+{
+	if (!dst || !src || !naru_input_sent_any_down(src))
+		return;
+	for (uint32_t i = 0; i < KEY_CODES / 8; i++)
+		dst->keys[i] |= src->keys[i];
+	for (uint32_t i = 0; i < 65536 / 8; i++)
+		dst->unicode[i] |= src->unicode[i];
+	uint32_t keys = 0, uni = 0;
+	for (uint32_t k = 0; k < KEY_CODES; k++)
+		keys += bit_get(dst->keys, k);
+	for (uint32_t u = 0; u < 65536; u++)
+		uni += bit_get(dst->unicode, u);
+	dst->keys_down = keys;
+	dst->unicode_down = uni;
+	if (src->buttons || src->xbuttons)
+	{
+		/* the buttons go up where the server last saw the pointer */
+		dst->x = src->x;
+		dst->y = src->y;
+	}
+	dst->buttons |= src->buttons;
+	dst->xbuttons |= src->xbuttons;
+	/* the lock-key state is not carried: the view sends a focus-in for the new connection */
 }
 
 bool naru_input_sent_any_down(const naru_input_sent* st)

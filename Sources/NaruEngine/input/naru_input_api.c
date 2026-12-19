@@ -160,3 +160,52 @@ void naru_send_focus_in(naru_session* s, uint32_t leds)
 	const naru_cmd c = { .type = NARU_CMD_FOCUS, .flags = (UINT16)(leds & 0xF) };
 	naru_cmd_push(s, &c);
 }
+
+/* ---- held input across engine sessions (NaruRDP.h) ----------------------------------- */
+
+struct naru_held_input
+{
+	naru_input_sent* sent;
+};
+
+void naru_held_input_free(naru_held_input* held)
+{
+	if (!held)
+		return;
+	naru_input_sent_free(held->sent);
+	free(held);
+}
+
+naru_held_input* naru_session_copy_held_input(naru_session* s)
+{
+	if (!s || !s->input_sent)
+		return NULL;
+	naru_held_input* held = calloc(1, sizeof(*held));
+	if (held)
+		held->sent = naru_input_sent_new();
+	if (!held || !held->sent)
+	{
+		naru_held_input_free(held);
+		return NULL;
+	}
+	/* the protocol thread notes what it sends under this lock (naru_cmd_drain) */
+	pthread_mutex_lock(&s->cmd.lock);
+	naru_input_sent_inherit(held->sent, s->input_sent);
+	pthread_mutex_unlock(&s->cmd.lock);
+	if (!naru_input_sent_any_down(held->sent))
+	{
+		naru_held_input_free(held);
+		return NULL;
+	}
+	return held;
+}
+
+void naru_session_inherit_held_input(naru_session* s, const naru_held_input* held)
+{
+	if (!s || !s->input_sent || !held || !naru_input_sent_any_down(held->sent))
+		return;
+	pthread_mutex_lock(&s->cmd.lock);
+	naru_input_sent_inherit(s->input_sent, held->sent);
+	s->cmd.resync_wanted = true; /* the first drain after the connect releases it */
+	pthread_mutex_unlock(&s->cmd.lock);
+}

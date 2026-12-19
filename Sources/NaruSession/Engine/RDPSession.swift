@@ -88,6 +88,9 @@ final class RDPSession: @unchecked Sendable {
     let profile: ConnectionProfile
     let renderer: MetalRenderer
     @MainActor weak var delegate: RDPSessionDelegate?
+    /// Input still held on the server, handed from the window's previous engine session to
+    /// this one (start) and from this one to the next (close). nil: not carried.
+    private let inputCarry: HeldInputCarry?
 
     @MainActor private(set) var handle: OpaquePointer?
     private let closed = AtomicFlag(false)
@@ -120,9 +123,10 @@ final class RDPSession: @unchecked Sendable {
     static var liveEngineSessions: Int { liveLock.withLock { $0 } }
 
     @MainActor
-    init(profile: ConnectionProfile, renderer: MetalRenderer) {
+    init(profile: ConnectionProfile, renderer: MetalRenderer, inputCarry: HeldInputCarry? = nil) {
         self.profile = profile
         self.renderer = renderer
+        self.inputCarry = inputCarry
         self.rendererOwner = renderer.beginOwner()
         precondition(Self.dirtyRectMatchesEngine, "DirtyRect must have the memory layout of naru_rect")
     }
@@ -174,6 +178,8 @@ final class RDPSession: @unchecked Sendable {
         handle = h
         engineHandle = h
         Self.liveLock.withLock { $0 += 1 }
+        // what the window's previous engine session left held: released once this one connects
+        inputCarry?.hand(to: h)
         // colour (hdr.md §3.3): the profile's HDR setting; the plane is asked for by the window
         // once a view presents HDR (setHDROutput)
         naru_session_set_hdr_mode(h, profile.display.hdr == .off ? NARU_HDR_OFF : NARU_HDR_AUTO)
@@ -255,6 +261,8 @@ final class RDPSession: @unchecked Sendable {
         stopNetworkWatch() // liveness
         handle = nil
         naru_session_disconnect(h)
+        // after the disconnect nothing more goes out: what is held now is for the next session
+        inputCarry?.store(from: h)
         guard let retained = retainedSelf else { return }
         retainedSelf = nil
         let box = HandleBox(handle: h, retained: retained)

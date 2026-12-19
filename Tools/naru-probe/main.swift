@@ -10,6 +10,9 @@
 // While connected, prints one engine-statistics line (naru_session_get_stats) per second
 // and the last snapshot in the summary (--no-stats turns that off).
 // --cycles N: N connect / run --seconds / disconnect / free cycles (fresh session each).
+// --carry-held: with --cycles, each session hands what the server was told is held to the next
+// one (naru_session_copy_held_input / naru_session_inherit_held_input, as the app's quiet
+// reconnect does); the --key-at / --button-at / --moves-at input runs in the first cycle only.
 // --stats-hammer: a second thread calls naru_session_get_stats in a tight loop for the
 // whole lifetime of each session (stress / TSan test).
 // --hammer-all: the hammer thread also toggles output suppression, sends mouse / key / Pause
@@ -118,6 +121,8 @@ var netEvents: [(Double, naru_net_event)] = []
 // input safety tests (liveness.md): timed input from the start, local test servers only
 enum InputAction { case key(UInt32, Bool), button(Bool), moves(Int) }
 var inputEvents: [(Double, InputAction)] = []
+var carryHeld = false
+var carriedHeld: OpaquePointer? // naru_held_input from the previous cycle (--carry-held)
 var rdpArgs: [String] = []
 var probe = Probe()
 
@@ -401,6 +406,7 @@ while let a = argsIter.next() {
     case "--input": sendInput = true
     case "--no-stats": showStats = false
     case "--cycles": cycles = max(1, Int(argsIter.next() ?? "") ?? 1)
+    case "--carry-held": carryHeld = true
     case "--stats-hammer": hammer = true
     case "--hammer-all": hammer = true; hammerAll = true
     case "--suppress-at": suppressAt = Double(argsIter.next() ?? "")
@@ -660,6 +666,12 @@ guard let session = naru_session_new(&cb) else {
     exit(1)
 }
 probe.session = session
+if let held = carriedHeld {
+    naru_session_inherit_held_input(session, held)
+    naru_held_input_free(held)
+    carriedHeld = nil
+    probe.log("held input inherited from the previous session")
+}
 
 var errbuf = [CChar](repeating: 0, count: 256)
 let cArgs = rdpArgs.map { strdup($0) }
@@ -744,7 +756,7 @@ if let path = inputLatPath {
     inputLatThread = t
     t.start()
 }
-for (t, a) in inputEvents {
+for (t, a) in (carryHeld && cycle > 0 ? [] : inputEvents) {
     DispatchQueue.global().asyncAfter(deadline: .now() + t) {
         switch a {
         case .key(let code, let down):
@@ -870,6 +882,11 @@ if naru_session_get_monitor_report(session, &finalReport) { print("final monitor
 if let h = hammerThread {
     h.join()
     probe.log("stats hammer: \(h.calls) calls, \(h.trueCalls) returned true")
+}
+if carryHeld {
+    naru_session_disconnect(session)
+    carriedHeld = naru_session_copy_held_input(session)
+    probe.log("held input at close: \(carriedHeld == nil ? "none" : "carried to the next session")")
 }
 naru_session_free(session)
 

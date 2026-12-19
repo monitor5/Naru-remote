@@ -247,6 +247,15 @@ void naru_cmd_drain(naru_session* s)
 		const bool resync = q->resync_wanted;
 		q->resync_wanted = false;
 		n = naru_ring_pop(q, batch, ARRAYSIZE(batch), GetTickCount64());
+		/* input safety: noted as sent before it goes out, under the lock, so a copy of the
+		 * sent state (naru_session_copy_held_input) never misses a press that may reach the
+		 * server; an up noted but lost with the link is covered by the reconnect's resync as
+		 * before (the send result was never checked) */
+		if (!resync)
+		{
+			for (uint32_t i = 0; i < n; i++)
+				naru_input_sent_note(s->input_sent, &batch[i]);
+		}
 		if (q->layout_pending)
 		{
 			layout = q->layout;
@@ -263,31 +272,48 @@ void naru_cmd_drain(naru_session* s)
 			WLog_WARN(TAG, "input queue full, dropped %" PRIu32 " event(s)", dropped);
 		rdpInput* input = s->context->input;
 		/* input safety: first release what the server believes is still held (a reconnect,
-		 * an overflow or a discard may have lost the ups), then the new input */
-		if (resync && input && naru_input_sent_any_down(s->input_sent))
+		 * an overflow, a discard or the session this one replaced may have lost the ups), then
+		 * the new input */
+		if (resync && input)
 		{
 			naru_cmd rel[NARU_INPUT_RELEASE_MAX];
 			uint32_t total = 0;
-			for (int pass = 0; pass < 32 && naru_input_sent_any_down(s->input_sent); pass++)
+			for (int pass = 0; pass < 32; pass++)
 			{
-				const uint32_t r = naru_input_sent_releases(s->input_sent, rel, ARRAYSIZE(rel));
-				for (uint32_t i = 0; i < r; i++)
+				pthread_mutex_lock(&q->lock);
+				uint32_t r = 0;
+				if (naru_input_sent_any_down(s->input_sent))
 				{
-					naru_cmd_send_one(input, &rel[i]);
-					naru_input_sent_note(s->input_sent, &rel[i]);
+					r = naru_input_sent_releases(s->input_sent, rel, ARRAYSIZE(rel));
+					for (uint32_t i = 0; i < r; i++)
+						naru_input_sent_note(s->input_sent, &rel[i]);
 				}
+				pthread_mutex_unlock(&q->lock);
+				if (r == 0)
+					break;
+				for (uint32_t i = 0; i < r; i++)
+					naru_cmd_send_one(input, &rel[i]);
 				total += r;
 			}
+			if (total)
+			{
+				pthread_mutex_lock(&q->lock);
+				q->resyncs++;
+				pthread_mutex_unlock(&q->lock);
+				WLog_INFO(TAG, "input resync: %" PRIu32 " release(s) sent", total);
+			}
+		}
+		if (resync)
+		{
+			/* the batch popped with the resync is noted after the releases (its presses
+			 * would otherwise be released again) */
 			pthread_mutex_lock(&q->lock);
-			q->resyncs++;
+			for (uint32_t i = 0; i < n; i++)
+				naru_input_sent_note(s->input_sent, &batch[i]);
 			pthread_mutex_unlock(&q->lock);
-			WLog_INFO(TAG, "input resync: %" PRIu32 " release(s) sent", total);
 		}
 		for (uint32_t i = 0; i < n && input; i++)
-		{
 			naru_cmd_send_one(input, &batch[i]);
-			naru_input_sent_note(s->input_sent, &batch[i]); /* input safety */
-		}
 		if (have_layout)
 			naru_apply_layout(s, &layout);
 		if (n < ARRAYSIZE(batch))
