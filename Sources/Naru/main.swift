@@ -137,10 +137,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc func showAbout(_ sender: Any?) {
         let engine = String(cString: naru_freerdp_version())
         let credits = NSAttributedString(
-            string: "Remote Desktop engine: FreeRDP \(engine) (Apache License 2.0)\nOpenSSL, json-c — see Third-Party Notices.",
+            string: "Remote Desktop engine: FreeRDP \(engine), modified (Apache License 2.0)\nAlso includes OpenSSL, json-c, dav1d and libusb — see Naru ▸ Third-Party Notices…",
             attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor])
         NSApp.orderFrontStandardAboutPanel(options: [.credits: credits])
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// Opens the bundled notices; the full licence texts are in Resources/Licenses next to it.
+    @objc func showThirdPartyNotices(_ sender: Any?) {
+        guard let res = Bundle.main.resourceURL else { return }
+        let notices = res.appendingPathComponent("THIRD_PARTY_NOTICES.md")
+        let licenses = res.appendingPathComponent("Licenses", isDirectory: true)
+        if FileManager.default.fileExists(atPath: notices.path) {
+            NSWorkspace.shared.open([notices], withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"),
+                                    configuration: NSWorkspace.OpenConfiguration())
+        }
+        if FileManager.default.fileExists(atPath: licenses.path) { NSWorkspace.shared.activateFileViewerSelecting([licenses]) }
     }
 }
 
@@ -172,6 +184,7 @@ enum MainMenu {
         NSApp.servicesMenu = servicesMenu
         _ = submenu("Naru", [
             item(String(localized: "About Naru"), #selector(AppDelegate.showAbout(_:)), target: target),
+            item(String(localized: "Third-Party Notices…"), #selector(AppDelegate.showThirdPartyNotices(_:)), target: target),
             .separator(),
             item(String(localized: "Settings…"), #selector(AppDelegate.showSettings(_:)), ",", target: target),
             .separator(),
