@@ -6,5 +6,6 @@
 int naru_test_input_ring(int* out_checks);   /* naru_input.c: ring eviction, held-key release */
 int naru_test_monitors(int* out_checks);     /* naru_monitors.c: validate / fit / evaluate */
 int naru_test_clip_convert(int* out_checks); /* naru_clip_convert.c + naru_clip_image.m */
+int naru_test_reconnect_policy(int* out_checks); /* naru_reconnect_policy.c: storm guard */
 
 #endif

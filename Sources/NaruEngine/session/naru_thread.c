@@ -33,15 +33,11 @@
 
 #include "naru_internal.h"
 #include "naru_liveness.h" /* liveness (docs/handoff/liveness.md) */
+#include "naru_reconnect_policy.h" /* reconnect-storm guard (pure) */
 
 /* ------------------------------------------------------------------------------------ */
 /* protocol thread                                                                      */
 /* ------------------------------------------------------------------------------------ */
-
-/* A reconnected session that dies within this time counts towards a reconnect storm. */
-#define NARU_RECONNECT_MIN_LIFE_MS 10000
-/* This many short-lived reconnects in a row end the session (reported as `unstable`). */
-#define NARU_RECONNECT_STORM_LIMIT 4
 
 void* naru_thread_main(void* arg)
 {
@@ -82,10 +78,10 @@ void* naru_thread_main(void* arg)
 	 * (typically another client logging in to the same Windows account and both sides
 	 * reconnecting, each kicking the other) must not flap forever. Back off, then give up.
 	 * A link that died of the network (liveness verdict, attempt deadline, network event) is
-	 * not a storm: it never counts (liveness.md). */
+	 * not a storm: it never counts (liveness.md). The decision: naru_reconnect_policy.c. */
 	UINT64 connected_at = GetTickCount64();
 	bool reconnected_once = false;
-	unsigned short_lived = 0;
+	naru_storm_state storm = { 0 };
 
 	for (;;)
 	{
@@ -122,12 +118,9 @@ void* naru_thread_main(void* arg)
 			break;
 
 		const bool network_cause = naru_liveness_network_cause(s); /* liveness */
-		if (!network_cause && reconnected_once &&
-		    (GetTickCount64() - connected_at) < NARU_RECONNECT_MIN_LIFE_MS)
-			short_lived++;
-		else
-			short_lived = 0;
-		if (short_lived >= NARU_RECONNECT_STORM_LIMIT)
+		const naru_storm_verdict storm_v =
+		    naru_storm_note(&storm, network_cause, reconnected_once, GetTickCount64() - connected_at);
+		if (storm_v.give_up)
 		{
 			unstable = true;
 			break;
@@ -139,12 +132,10 @@ void* naru_thread_main(void* arg)
 			naru_clipboard_link_down(s->clipboard);
 		pthread_mutex_unlock(&s->clip_lock);
 		naru_cmd_clear_input(s);
-		if (short_lived > 0)
+		if (storm_v.wait_ms > 0)
 		{
 			/* 2 s, 4 s, 8 s … before trying again; stay cancellable. */
-			UINT32 wait_ms = 2000u << (short_lived - 1);
-			if (wait_ms > 15000u)
-				wait_ms = 15000u;
+			const UINT32 wait_ms = storm_v.wait_ms;
 			char msg[160];
 			(void)snprintf(msg, sizeof(msg),
 			               "The connection was closed again right after reconnecting — "
