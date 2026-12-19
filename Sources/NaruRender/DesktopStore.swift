@@ -79,6 +79,13 @@ extension MetalRenderer {
         /// Rectangles of uploads that were not written because the GPU still held the back
         /// buffer (never write a buffer in flight); the next upload copies them too.
         var deferred: [DirtyRect] = []
+        /// `deferFlush`: the framebuffer pixels of `deferred` (clipped, framebuffer coordinates,
+        /// packed rect after rect, 4 bytes per pixel) as of the last deferred upload, so they can
+        /// be published once the GPU frees the back buffer without waiting for another upload.
+        /// Written and read only under `writeLock`; empty: nothing staged.
+        var staged: [DirtyRect] = []
+        var stage: UnsafeMutableRawPointer?
+        var stageCapacity = 0
         /// The engine HDR plane the slots' plane copies were made from (base address and size;
         /// nil: none). Another plane (freed / reallocated) makes every copy stale.
         var hdrPlaneKey: (base: UnsafeRawPointer, width: UInt32, height: UInt32)?
@@ -91,6 +98,35 @@ extension MetalRenderer {
                                        : Array(Set(map.values)).sorted { ($0.y, $0.x) < ($1.y, $1.x) }
             covered = Array(repeating: 0, count: paintTargets.count)
             painted = Array(repeating: RectSet(), count: paintTargets.count)
+        }
+        deinit { stage?.deallocate() }
+        /// Copies `rects` of the framebuffer into the stage (under `writeLock`).
+        func stageCopy(_ rects: [DirtyRect], from base: UnsafePointer<UInt8>, stride: Int) {
+            let bytes = rects.reduce(0) { $0 + Int($1.w) * Int($1.h) * 4 }
+            if bytes > stageCapacity {
+                stage?.deallocate()
+                stage = .allocate(byteCount: bytes, alignment: 64)
+                stageCapacity = bytes
+            }
+            guard let stage else { return }
+            var off = 0
+            for r in rects {
+                let rowBytes = Int(r.w) * 4
+                var src = base + Int(r.y) * stride + Int(r.x) * 4
+                for _ in 0..<Int(r.h) {
+                    memcpy(stage + off, src, rowBytes)
+                    src += stride
+                    off += rowBytes
+                }
+            }
+            staged = rects
+        }
+        /// Drops what was staged (the next upload copies newer content from the framebuffer).
+        func unstage() {
+            staged.removeAll()
+            stage?.deallocate()
+            stage = nil
+            stageCapacity = 0
         }
         var isPlain: Bool { regions.count == 1 && regions[0].rect == PixelRect(x: 0, y: 0, width: width, height: height) }
         func region(containing r: PixelRect) -> Region? {
@@ -236,6 +272,7 @@ extension MetalRenderer {
             pending = fresh
             pendingSince = CACurrentMediaTime()
         }
+        dropStaleDeferredFlushLocked()
         pthread_mutex_unlock(mutex)
 
         stats.setRemoteSize(width: width, height: height)

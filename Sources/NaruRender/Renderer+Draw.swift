@@ -16,6 +16,22 @@ extension MetalRenderer {
     }
 
 
+    // MARK: - GPU completion (any thread)
+
+    /// A draw's command buffer finished sampling `slot` (Metal completion thread; tests call it
+    /// directly to stand in for the GPU).
+    /// If this frees the back buffer of a desktop whose last upload was deferred (the server may
+    /// have gone static since), its staged rectangles are published off this thread
+    /// (`flushDeferred`, Renderer+Upload) — bug 6 of architecture.md §6.
+    func releaseInFlight(_ slot: Slot) {
+        pthread_mutex_lock(mutex)
+        slot.inFlight -= 1
+        pthread_cond_broadcast(cond)
+        let flush = deferredFlushTarget == nil ? nil : takeDeferredFlushLocked()
+        pthread_mutex_unlock(mutex)
+        if let flush { deferredFlushQueue.async { [weak self] in self?.flushDeferred(flush) } }
+    }
+
     // MARK: - main thread
 
     /// The single decision of what a display tick presents: today the newest frame. A frame
@@ -148,13 +164,7 @@ extension MetalRenderer {
             f.hold(until: commandBuffer)
         } else if let slot = chosen?.slot {
             slot.inFlight += 1
-            commandBuffer.addCompletedHandler { [weak self] _ in
-                guard let self else { return }
-                pthread_mutex_lock(self.mutex)
-                slot.inFlight -= 1
-                pthread_cond_broadcast(self.cond)
-                pthread_mutex_unlock(self.mutex)
-            }
+            commandBuffer.addCompletedHandler { [weak self] _ in self?.releaseInFlight(slot) }
         }
         if let handler = presentedHandler {
             // Diagnostics only: GPU time is reported with the completion, the presentation
