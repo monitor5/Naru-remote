@@ -1113,11 +1113,25 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
 
     func rdpSession(_ s: RDPSession, verifyCertificate cert: CertificatePrompt,
                     reply: @escaping @Sendable (naru_cert_decision) -> Void) {
-        guard s === session, !isClosing, let window, activeSheet == nil else { return reply(NARU_CERT_REJECT) }
+        guard s === session, !isClosing, window != nil else { return reply(NARU_CERT_REJECT) }
+        // Another sheet may be up (e.g. credentials): wait for it instead of rejecting (§6.12).
+        enqueuePrompt(PendingPrompt(
+            present: { [weak self] in
+                guard let self else { reply(NARU_CERT_REJECT); return false }
+                return self.showCertificate(cert, for: s, reply: reply)
+            },
+            abort: { reply(NARU_CERT_REJECT) }))
+    }
+
+    /// Shows the certificate sheet; false when it answered without one (no sheet to wait for).
+    private func showCertificate(_ cert: CertificatePrompt, for s: RDPSession,
+                                 reply: @escaping @Sendable (naru_cert_decision) -> Void) -> Bool {
+        guard s === session, !isClosing, let window else { reply(NARU_CERT_REJECT); return false }
         // "Trust once" covers this window: an automatic reconnect presenting the very same
         // certificate must not raise the sheet again mid-session (seen on real Windows).
         if !cert.fingerprint.isEmpty, cert.fingerprint == trustedOnceFingerprint {
-            return reply(NARU_CERT_TRUST_ONCE)
+            reply(NARU_CERT_TRUST_ONCE)
+            return false
         }
         var sheet: NSWindow?
         let view = CertificateSheet(cert: cert) { [weak self] decision in
@@ -1145,6 +1159,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
                 }
             }
         }
+        return true
     }
 
     /// Certificate the user trusted once in this window (fingerprint).
@@ -1157,7 +1172,21 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
 
     func rdpSession(_ s: RDPSession, needsCredentials prompt: CredentialPrompt,
                     reply: @escaping @Sendable (CredentialAnswer?) -> Void) {
-        guard s === session, !isClosing, let window, activeSheet == nil else { return reply(nil) }
+        guard s === session, !isClosing, window != nil else { return reply(nil) }
+        // Another sheet may be up (e.g. a certificate): wait for it instead of failing (§6.12).
+        enqueuePrompt(PendingPrompt(
+            present: { [weak self] in
+                guard let self else { reply(nil); return false }
+                return self.showCredentials(prompt, for: s, reply: reply)
+            },
+            abort: { reply(nil) }))
+    }
+
+    /// Shows the credential sheet; false when it could not (answered nil at once).
+    private func showCredentials(_ prompt: CredentialPrompt, for s: RDPSession,
+                                 reply: @escaping @Sendable (CredentialAnswer?) -> Void) -> Bool {
+        guard s === session, !isClosing, let window else { reply(nil); return false }
+        // Defaults filled when shown, so an answer to an earlier queued prompt is reflected.
         var filled = prompt
         if prompt.kind == .gateway {
             if filled.username.isEmpty { filled.username = profile.gateway.username }
@@ -1186,6 +1215,37 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
                 self.accept(a, kind: prompt.kind)
                 reply(a)
             }
+        }
+        return true
+    }
+
+    // MARK: - prompt queue (one sheet at a time)
+
+    /// A certificate or credential request waiting for its sheet. `present` shows it (false: it
+    /// was answered without a sheet); `abort` answers it negatively without ever showing it.
+    private struct PendingPrompt {
+        let present: () -> Bool
+        let abort: () -> Void
+    }
+
+    private var promptQueue = PromptQueue<PendingPrompt>()
+
+    private func enqueuePrompt(_ prompt: PendingPrompt) {
+        if promptQueue.offer(prompt) { showPrompt(prompt) }
+    }
+
+    private func showPrompt(_ prompt: PendingPrompt) {
+        if !prompt.present() { advancePrompts() }
+    }
+
+    /// The shown prompt ended: show the next waiting one, after the ending sheet has gone.
+    private func advancePrompts() {
+        guard let next = promptQueue.finished() else { return }
+        let generation = promptQueue.generation
+        DispatchQueue.main.async { [weak self] in
+            // Torn down meanwhile (dismissSheet): answer it, and leave the queue to the new prompts.
+            guard let self, self.promptQueue.generation == generation else { return next.abort() }
+            self.showPrompt(next)
         }
     }
 
@@ -1225,13 +1285,19 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
         sheetAbort = nil
         window?.endSheet(sheet)
         sheet.orderOut(nil)
+        advancePrompts()
     }
 
+    /// Tears down the shown sheet and every waiting prompt, answering each negatively
+    /// (reconnect, close).
     private func dismissSheet() {
-        guard let sheet = activeSheet else { return }
-        let abort = sheetAbort
-        endSheet(sheet)
-        abort?()
+        let waiting = promptQueue.abortAll()
+        if let sheet = activeSheet {
+            let abort = sheetAbort
+            endSheet(sheet)
+            abort?()
+        }
+        waiting.forEach { $0.abort() }
     }
 
     // MARK: - reasons
