@@ -124,10 +124,8 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
     private var canResizeTimer: Timer?
     // Adaptive Retina (see `adaptiveRetinaTick`).
     private var adaptiveTimer: Timer?
-    private var retinaDemoted = false
-    private var adaptiveBadTicks = 0
-    private var adaptiveGoodTicks = 0
-    private var adaptiveLastSwitch: CFTimeInterval = 0
+    private var adaptiveRetina = AdaptiveRetinaPolicy()
+    private var retinaDemoted: Bool { adaptiveRetina.demoted }
     private static let resizeDebounce: TimeInterval = 0.6
     private static let resizeAfterCaps: CFTimeInterval = 0.6
 
@@ -1447,30 +1445,18 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
 
     // MARK: - adaptive Retina
 
-    /// Which display the window is on is handled by `desiredDisplay()` (backing scale).
-    /// This part watches the link: on a Retina display the session runs at 2x while the
-    /// connection and decoder keep up, falls back to point resolution (a quarter of the
-    /// pixels, upscaled locally) when they do not, and returns to 2x once things have been
-    /// good for a while. Hysteresis keeps it from flapping, since every switch makes Windows
-    /// re-lay-out the desktop.
-    private static let adaptiveInterval: TimeInterval = 2
-    private static let adaptiveDemoteTicks = 3      // 6 s of trouble
-    private static let adaptivePromoteTicks = 15    // 30 s of calm
-    private static let adaptiveMinDwell: CFTimeInterval = 60
-
+    /// The decisions are `AdaptiveRetinaPolicy`'s; this part runs its 2 s timer while a window
+    /// of the session is visible and re-sends the display size when it switches.
     private func startAdaptiveRetina() {
         adaptiveTimer?.invalidate()
         adaptiveTimer = nil
-        adaptiveBadTicks = 0
-        adaptiveGoodTicks = 0
         let d = profile.display
-        guard d.sizing == .followWindow, d.useRetinaResolution, d.adaptiveRetina else {
-            retinaDemoted = false
-            return
-        }
+        let enabled = d.sizing == .followWindow && d.useRetinaResolution && d.adaptiveRetina
+        adaptiveRetina.reset(enabled: enabled)
+        guard enabled else { return }
         // nothing to judge while no window of the session is visible; occlusion changes restart it
         guard !occluded else { return }
-        adaptiveTimer = Timer.scheduledTimer(withTimeInterval: Self.adaptiveInterval, repeats: true) { [weak self] _ in
+        adaptiveTimer = Timer.scheduledTimer(withTimeInterval: AdaptiveRetinaPolicy.interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.adaptiveRetinaTick() }
         }
         adaptiveTimer?.tolerance = 0.5
@@ -1480,30 +1466,8 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
         guard state == .connected, let s = session, s.canResize, let q = s.linkQuality() else { return }
         // Nothing to decide on a 1x display; keep the current decision for when it returns.
         guard desktopView.backingScale >= 2, !occluded, window?.isMiniaturized == false else { return }
-
-        let slowLink = LinkPolicy.isSlowLink(bandwidthKbps: q.bandwidthKbps, rttMs: q.rttMs)
-        let slowDecode = LinkPolicy.isSlowDecode(fps: q.fps, decodeMs: q.decodeMs)
-        let fastLink = LinkPolicy.isFastLink(bandwidthKbps: q.bandwidthKbps, rttMs: q.rttMs)
-        let now = CACurrentMediaTime()
-
-        if !retinaDemoted {
-            adaptiveBadTicks = (slowLink || slowDecode) ? adaptiveBadTicks + 1 : 0
-            if adaptiveBadTicks >= Self.adaptiveDemoteTicks {
-                setRetinaDemoted(true, at: now)
-            }
-        } else {
-            adaptiveGoodTicks = (fastLink && q.decodeMs < LinkPolicy.fastDecodeMs) ? adaptiveGoodTicks + 1 : 0
-            if adaptiveGoodTicks >= Self.adaptivePromoteTicks, now - adaptiveLastSwitch >= Self.adaptiveMinDwell {
-                setRetinaDemoted(false, at: now)
-            }
-        }
-    }
-
-    private func setRetinaDemoted(_ demoted: Bool, at now: CFTimeInterval) {
-        retinaDemoted = demoted
-        adaptiveBadTicks = 0
-        adaptiveGoodTicks = 0
-        adaptiveLastSwitch = now
+        // switched (2x ↔ point resolution): re-send the display size
+        guard adaptiveRetina.tick(q, now: CACurrentMediaTime()) != nil else { return }
         if multiActive { scheduleRelayout(after: 0.1, reason: "adaptive Retina") } else { scheduleResize(after: 0.1) }
     }
 
