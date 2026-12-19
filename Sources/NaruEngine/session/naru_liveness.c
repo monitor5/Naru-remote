@@ -52,13 +52,13 @@
 
 #include "naru_internal.h"
 #include "naru_liveness.h"
+#include "naru_liveness_verdict.h" /* the pure decision of naru_liveness_tick */
 
 #define TAG "com.naru.liveness"
 
 /* ---- tunables (ms) ---------------------------------------------------------------------- */
 #define LV_TICK_MS 250u
-#define LV_PROBE_AFTER_MS 3000u      /* silence before the first probe */
-#define LV_DEAD_MIN_MS 8000u         /* app verdict never before this much silence */
+/* LV_PROBE_AFTER_MS (3 s) and LV_DEAD_MIN_MS (8 s): naru_liveness_verdict.c */
 #define LV_ACCEL_MS 15000u           /* fast thresholds this long after a network event */
 #define LV_TCP_CONNECT_MS 8000u      /* FreeRDP's TcpConnectTimeout for our attempts */
 #define LV_RXT_DROP_S 12             /* kernel: drop after this long of unacked retransmits */
@@ -785,70 +785,47 @@ bool naru_liveness_tick(naru_session* s)
 	const uint32_t unacked = L->unacked_since_ms ? (uint32_t)(now - L->unacked_since_ms) : 0;
 	atomic_store(&L->unacked_ms, unacked);
 
-	const uint64_t last_rx = atomic_load(&L->last_rx_ms);
-	const uint64_t silence = now > last_rx ? now - last_rx : 0;
-
-	/* ---- thresholds ---- */
-	uint32_t rtt = have_ti ? ti.tcpi_srtt : 0;
-	if (ctx && ctx->autodetect && ctx->autodetect->netCharAverageRTT > rtt)
-		rtt = ctx->autodetect->netCharAverageRTT;
-	const bool accel = now < atomic_load(&L->accel_until_ms);
-	const uint32_t probe_after = accel ? 500 : LV_PROBE_AFTER_MS;
-	const uint32_t probe_timeout = accel ? clamp_u32(3ull * rtt + 500, 1000, 6000)
-	                                     : clamp_u32(4ull * rtt + 1000, 2000, 8000);
-	uint32_t dead_after = accel ? 2 * probe_timeout
-	                            : (uint32_t)MAX(LV_DEAD_MIN_MS, probe_after + 2 * probe_timeout + 500);
-	const uint32_t hb = atomic_load(&L->hb_period_s);
-	/* never before a heartbeat could be late: Windows 11 sends one every second (gaps measured
-	 * up to 2.1 s on an idle desktop), so even the accelerated verdict waits 3 periods */
-	if (hb && !accel)
-		dead_after = MAX(dead_after, hb * 1000u + probe_timeout);
-	else if (hb)
-		dead_after = MAX(dead_after, 3u * hb * 1000u);
-	const uint32_t rto = have_ti ? ti.tcpi_rto : 1000;
-	const uint32_t kernel_dead_after =
-	    accel ? clamp_u32(MAX(4ull * rtt + 1000, 2ull * rto), 2500, 8000)
-	          : (uint32_t)MAX(dead_after, 3u * rto);
-	atomic_store(&L->dead_after_ms, dead_after);
-
-	/* ---- probes ---- */
+	/* ---- thresholds, probes, verdict: the pure decision (naru_liveness_verdict.c) ---- */
+	naru_lv_inputs vin = { 0 };
+	vin.now_ms = now;
+	vin.last_rx_ms = atomic_load(&L->last_rx_ms);
+	vin.accel_until_ms = atomic_load(&L->accel_until_ms);
+	vin.unacked_ms = unacked;
+	vin.have_tcp_info = have_ti;
+	vin.tcp_srtt_ms = have_ti ? ti.tcpi_srtt : 0;
+	vin.tcp_rto_ms = have_ti ? ti.tcpi_rto : 0;
+	vin.autodetect_rtt_ms = (ctx && ctx->autodetect) ? ctx->autodetect->netCharAverageRTT : 0;
+	vin.hb_period_s = atomic_load(&L->hb_period_s);
 	rdpGdi* gdi = ctx ? ctx->gdi : NULL;
 	const bool hidden = gdi && gdi->suppressOutput;
-	if (L->probe_sent_ms)
+	vin.hidden = hidden;
+	vin.answers_shown = atomic_load(&L->answers_shown);
+	vin.answers_hidden = atomic_load(&L->answers_hidden);
+	vin.forced = atomic_exchange(&L->force_probe, false);
+	vin.probe_sent_ms = L->probe_sent_ms;
+	vin.first_probe_ms = L->first_probe_ms;
+	vin.unanswered = L->unanswered;
+	naru_lv_outputs v;
+	naru_liveness_verdict(&vin, &v);
+	const uint64_t silence = v.silence_ms;
+	atomic_store(&L->dead_after_ms, v.dead_after_ms);
+
+	/* ---- apply: probe bookkeeping ---- */
+	if (v.probe_event == NARU_LV_PROBE_ANSWERED)
 	{
-		if (last_rx > L->probe_sent_ms)
-		{
-			const uint32_t r = (uint32_t)(last_rx - L->probe_sent_ms);
-			atomic_store(&L->probe_rtt_ms, r);
-			atomic_fetch_add(&L->probes_answered, 1);
-			if (r <= probe_timeout)
-				atomic_store(hidden ? &L->answers_hidden : &L->answers_shown, true);
-			lv_trace(L, "probe answered after %u ms", r);
-			L->probe_sent_ms = 0;
-			L->unanswered = 0;
-			L->first_probe_ms = 0;
-		}
-		else if (now - L->probe_sent_ms >= probe_timeout)
-		{
-			L->unanswered++;
-			lv_trace(L, "probe unanswered (%u), silent %" PRIu64 " ms, unacked %u ms",
-			         L->unanswered, silence, unacked);
-			L->probe_sent_ms = 0;
-		}
+		atomic_store(&L->probe_rtt_ms, v.probe_rtt_ms);
+		atomic_fetch_add(&L->probes_answered, 1);
+		if (v.mark_answers)
+			atomic_store(hidden ? &L->answers_hidden : &L->answers_shown, true);
+		lv_trace(L, "probe answered after %u ms", v.probe_rtt_ms);
 	}
-	if (silence < probe_after)
-	{
-		L->unanswered = 0;
-		L->first_probe_ms = 0;
-	}
-	const bool forced = atomic_exchange(&L->force_probe, false);
-	if (forced)
-	{
-		L->unanswered = 0;
-		L->first_probe_ms = 0;
-		L->probe_sent_ms = 0;
-	}
-	if ((silence >= probe_after || forced) && L->probe_sent_ms == 0)
+	else if (v.probe_event == NARU_LV_PROBE_TIMED_OUT)
+		lv_trace(L, "probe unanswered (%u), silent %" PRIu64 " ms, unacked %u ms", v.unanswered,
+		         silence, unacked);
+	L->probe_sent_ms = v.probe_sent_ms;
+	L->first_probe_ms = v.first_probe_ms;
+	L->unanswered = v.unanswered;
+	if (v.send_probe)
 	{
 		if (lv_send_probe(L))
 		{
@@ -857,29 +834,22 @@ bool naru_liveness_tick(naru_session* s)
 				L->first_probe_ms = now;
 			atomic_fetch_add(&L->probes_sent, 1);
 			lv_trace(L, "probe sent: silent %" PRIu64 " ms, timeout %u, dead after %u%s", silence,
-			         probe_timeout, dead_after, accel ? " (accelerated)" : "");
+			         v.probe_timeout_ms, v.dead_after_ms, v.accel ? " (accelerated)" : "");
 		}
 	}
 
-	/* ---- verdict ---- */
-	const bool evidence = atomic_load(hidden ? &L->answers_hidden : &L->answers_shown) || hb != 0;
-	if (unacked >= kernel_dead_after)
+	/* ---- apply: verdict ---- */
+	if (v.verdict == NARU_LV_DEAD_UNACKNOWLEDGED)
 	{
 		lv_declare_dead(L, "unacknowledged", now, silence);
 		return true;
 	}
-	if (evidence && L->unanswered >= 2 && silence >= dead_after &&
-	    now - L->first_probe_ms >= 2ull * probe_timeout)
+	if (v.verdict == NARU_LV_DEAD_PROBES)
 	{
 		lv_declare_dead(L, "probes unanswered", now, silence);
 		return true;
 	}
-	int st = NARU_LIVENESS_OK;
-	if (L->unanswered > 0 || unacked > 1000)
-		st = NARU_LIVENESS_SUSPECT;
-	else if (silence >= probe_after && silence >= 1000)
-		st = NARU_LIVENESS_QUIET;
-	atomic_store(&L->state, st);
+	atomic_store(&L->state, v.state);
 	return false;
 }
 

@@ -261,6 +261,52 @@ static inline naru_session* naru_from_context(rdpContext* context)
 	return context ? ((naru_context*)context)->session : NULL;
 }
 
+/* ---- the session core, split over several files (architecture.md 4.1) --------------- */
+/* These were static functions of one naru_session.c; names, threads and locking unchanged. */
+
+/* naru_session.c: state changes and status text go to the callbacks. */
+void naru_set_state(naru_session* s, naru_state state, const naru_disconnect_info* info);
+void naru_status(naru_session* s, const char* message);
+
+/* naru_gdi.c: graphics, pointer and keyboard-indicator callbacks (installed in PostConnect). */
+void naru_announce_desktop(naru_session* s);
+BOOL naru_begin_paint(rdpContext* context);
+BOOL naru_end_paint(rdpContext* context);
+BOOL naru_desktop_resize(rdpContext* context);
+BOOL naru_play_sound(rdpContext* context, const PLAY_SOUND_UPDATE* play_sound);
+BOOL naru_set_keyboard_indicators(rdpContext* context, UINT16 led_flags);
+BOOL naru_set_keyboard_ime_status(rdpContext* context, UINT16 imeId, UINT32 imeState,
+                                  UINT32 imeConvMode);
+void naru_register_pointer(rdpGraphics* graphics);
+
+/* channels/naru_channels.c: PubSub handlers (subscribed in PreConnect). */
+void naru_on_channel_connected(void* ctx, const ChannelConnectedEventArgs* e);
+void naru_on_channel_disconnected(void* ctx, const ChannelDisconnectedEventArgs* e);
+#if defined(FREERDP_HAVE_AUDIO_FORMAT_EVENT)
+void naru_on_audio_format(void* ctx, const AudioFormatChangedEventArgs* e);
+#endif
+
+/* naru_cmdq.c: the main thread -> protocol thread request queue. */
+bool naru_cmd_init(naru_cmd_queue* q);
+void naru_cmd_destroy(naru_cmd_queue* q);
+void naru_cmd_wake(naru_cmd_queue* q);
+void naru_cmd_push(naru_session* s, const naru_cmd* c);
+void naru_cmd_clear_input(naru_session* s);
+bool naru_input_trace(void); /* NARU_INPUT_TRACE=1 */
+void naru_cmd_drain(naru_session* s); /* protocol thread, while connected */
+
+/* naru_connect.c: FreeRDP client entry points and the keepalive of client_auto_reconnect_ex. */
+BOOL naru_client_global_init(void);
+void naru_client_global_uninit(void);
+BOOL naru_client_new(freerdp* instance, rdpContext* context);
+void naru_client_free(freerdp* instance, rdpContext* context);
+int naru_client_start(rdpContext* context);
+int naru_client_stop(rdpContext* context);
+BOOL naru_reconnect_keepalive(freerdp* instance);
+
+/* naru_thread.c: the protocol thread (pthread_create in naru_session_connect). */
+void* naru_thread_main(void* arg);
+
 /* ---- clipboard bridge, implemented in naru_clipboard.m ---------------------------- */
 
 /* Called on the protocol thread when the cliprdr channel connects / disconnects.
