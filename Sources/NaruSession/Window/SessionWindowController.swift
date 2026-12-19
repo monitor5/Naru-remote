@@ -1406,6 +1406,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
     var inputSession: RDPSession? {
         state == .connected ? session : nil
     }
+    var inputSink: SessionInput? { inputSession }
 
     func desktopViewSizeChanged() {
         guard profile.display.sizing == .followWindow else { return }

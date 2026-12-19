@@ -1,15 +1,14 @@
 import AppKit
 import Metal
 import NaruCore
-import NaruEngine
 import NaruRender
 import QuartzCore
 
 /// What the desktop view needs from its window controller.
 @MainActor
 protocol DesktopViewHost: AnyObject {
-    /// The session input goes to, or nil when input must be dropped (not connected).
-    var inputSession: RDPSession? { get }
+    /// Where input goes, or nil when input must be dropped (not connected).
+    var inputSink: SessionInput? { get }
     /// Runs one of the ⌃⌥⌘ escape-hatch actions. Returns true if `keyCode` is one.
     func performLocalShortcut(keyCode: UInt16) -> Bool
     func desktopViewSizeChanged()
@@ -119,7 +118,7 @@ final class MetalDesktopView: NSView {
     private var trackingArea: NSTrackingArea?
     private lazy var textInput = TextInputBridge(view: self) { [weak self] text in
         guard let self else { return }
-        self.host?.inputSession?.send(self.translator.text(text))
+        self.host?.inputSink?.send(self.translator.text(text))
     }
 
     /// Latest remote desktop size (from desktop_resized), used for input mapping.
@@ -559,7 +558,7 @@ final class MetalDesktopView: NSView {
     }
 
     private func queueMove(_ event: NSEvent) {
-        guard host?.inputSession != nil else { return }
+        guard host?.inputSink != nil else { return }
         let p = remotePoint(event)
         guard p != pointer.lastPoint || pointer.pendingMove != nil else { return }
         pointer.pendingMove = p
@@ -581,11 +580,13 @@ final class MetalDesktopView: NSView {
     func flushMouseMove() {
         guard let move = pointer.pendingMove else { return }
         pointer.pendingMove = nil
-        host?.inputSession?.mouseMove(move.x, move.y)
+        host?.inputSink?.mouseMove(move.x, move.y)
     }
 
-    private func button(_ b: naru_button, down: Bool, _ event: NSEvent) {
-        guard let session = host?.inputSession else { return }
+    private func button(_ b: MouseButton, down: Bool, _ event: NSEvent) {
+        // BUG(architecture.md §6.2): ups are dropped too while there is no sink (the comment below
+        // says they always go); kept as is in the refactor, fixed in step 19+.
+        guard let session = host?.inputSink else { return }
         if down, host?.isPointerOverChrome(event) == true { return } // [chrome C3] (ups always go)
         // Smart ⌘: ⌘-click becomes Ctrl-click and cancels the bare-⌘ Win tap.
         if down { session.send(translator.noteNonKeyActivity()) }
@@ -621,22 +622,22 @@ final class MetalDesktopView: NSView {
                 return e
             }
         }
-        if Self.inputTrace { NSLog("naru-input view mouseDown state=%d", host?.inputSession != nil ? 1 : 0) }
+        if Self.inputTrace { NSLog("naru-input view mouseDown state=%d", host?.inputSink != nil ? 1 : 0) }
         if window?.firstResponder !== self { window?.makeFirstResponder(self) }
-        button(NARU_BUTTON_LEFT, down: true, event)
+        button(.left, down: true, event)
     }
     override func mouseUp(with event: NSEvent) {
-        if Self.inputTrace { NSLog("naru-input view mouseUp state=%d", host?.inputSession != nil ? 1 : 0) }
-        button(NARU_BUTTON_LEFT, down: false, event)
+        if Self.inputTrace { NSLog("naru-input view mouseUp state=%d", host?.inputSink != nil ? 1 : 0) }
+        button(.left, down: false, event)
     }
-    override func rightMouseDown(with event: NSEvent) { button(NARU_BUTTON_RIGHT, down: true, event) }
-    override func rightMouseUp(with event: NSEvent) { button(NARU_BUTTON_RIGHT, down: false, event) }
+    override func rightMouseDown(with event: NSEvent) { button(.right, down: true, event) }
+    override func rightMouseUp(with event: NSEvent) { button(.right, down: false, event) }
 
-    private func otherButton(_ event: NSEvent) -> naru_button? {
+    private func otherButton(_ event: NSEvent) -> MouseButton? {
         switch event.buttonNumber {
-        case 2: return NARU_BUTTON_MIDDLE
-        case 3: return NARU_BUTTON_BACK
-        case 4: return NARU_BUTTON_FORWARD
+        case 2: return .middle
+        case 3: return .back
+        case 4: return .forward
         default: return nil
         }
     }
@@ -648,7 +649,7 @@ final class MetalDesktopView: NSView {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        guard host?.inputSession != nil else { return }
+        guard host?.inputSink != nil else { return }
         if host?.isPointerOverChrome(event) == true { return } // [chrome C3]
         let p = remotePoint(event)
         if p != pointer.lastPoint {
@@ -680,7 +681,7 @@ final class MetalDesktopView: NSView {
 
     private func flushScroll() {
         guard scrollAccumX != 0 || scrollAccumY != 0 else { return }
-        guard let session = host?.inputSession else {
+        guard let session = host?.inputSink else {
             scrollAccumX = 0; scrollAccumY = 0
             return
         }
@@ -736,7 +737,7 @@ final class MetalDesktopView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
-        guard let session = host?.inputSession else { return }
+        guard let session = host?.inputSink else { return }
         let mods = event.modifierFlags.rawValue
         if translator.isLocalShortcut(keyCode: event.keyCode, modifierFlags: mods) {
             _ = host?.performLocalShortcut(keyCode: event.keyCode)
@@ -749,12 +750,12 @@ final class MetalDesktopView: NSView {
     }
 
     override func keyUp(with event: NSEvent) {
-        guard let session = host?.inputSession else { return }
+        guard let session = host?.inputSink else { return }
         session.send(translator.keyUp(keyCode: event.keyCode, modifierFlags: event.modifierFlags.rawValue))
     }
 
     override func flagsChanged(with event: NSEvent) {
-        guard let session = host?.inputSession else { return }
+        guard let session = host?.inputSink else { return }
         session.send(translator.flagsChanged(keyCode: event.keyCode, modifierFlags: event.modifierFlags.rawValue))
     }
 
@@ -762,7 +763,7 @@ final class MetalDesktopView: NSView {
     /// Local shortcuts the session does not handle itself (⌘Q / ⌘M in smart mode) fall
     /// through to the menu.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard event.type == .keyDown, window?.firstResponder === self, host?.inputSession != nil else {
+        guard event.type == .keyDown, window?.firstResponder === self, host?.inputSink != nil else {
             return super.performKeyEquivalent(with: event)
         }
         if translator.isLocalShortcut(keyCode: event.keyCode, modifierFlags: event.modifierFlags.rawValue) {
@@ -775,7 +776,7 @@ final class MetalDesktopView: NSView {
 
     /// Keys from the system shortcut event tap (⌘Tab, ⌘Space …).
     func handleCaptured(keyCode: UInt16, modifierFlags: UInt, kind: CapturedKeyKind) {
-        guard let session = host?.inputSession else { return }
+        guard let session = host?.inputSink else { return }
         switch kind {
         case .down(let isRepeat):
             if translator.isLocalShortcut(keyCode: keyCode, modifierFlags: modifierFlags) {
@@ -812,9 +813,8 @@ final class MetalDesktopView: NSView {
         hasKeyFocus = true
         guard sync else { host?.desktopViewFocusChanged(true); return }
         translator.syncModifiers(modifierFlags: flags)
-        if let session = host?.inputSession {
-            let leds: UInt32 = translator.remoteCapsLockOn(modifierFlags: flags) ? UInt32(NARU_LED_CAPS_LOCK) : 0
-            session.focusIn(leds: leds)
+        if let session = host?.inputSink {
+            session.focusIn(capsLock: translator.remoteCapsLockOn(modifierFlags: flags))
         }
         host?.desktopViewFocusChanged(true)
     }
@@ -822,7 +822,7 @@ final class MetalDesktopView: NSView {
     /// Focus lost / window resigned key / disconnect: release every held key.
     func focusLost() {
         let releases = translator.releaseAll()
-        if !releases.isEmpty { host?.inputSession?.send(releases) }
+        if !releases.isEmpty { host?.inputSink?.send(releases) }
         if textInput.hasMarkedText { textInput.discardMarkedText() }
         guard hasKeyFocus else { return }
         hasKeyFocus = false

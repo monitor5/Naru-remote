@@ -633,6 +633,25 @@ private func readC<T>(_ tuple: inout T) -> String {
     }
 }
 
+/// The desktop view's input goes to the session through `SessionInput` (same engine calls).
+extension RDPSession: SessionInput {
+    @MainActor func mouseButton(_ b: MouseButton, down: Bool, _ x: Int32, _ y: Int32) {
+        let button: naru_button
+        switch b {
+        case .left: button = NARU_BUTTON_LEFT
+        case .right: button = NARU_BUTTON_RIGHT
+        case .middle: button = NARU_BUTTON_MIDDLE
+        case .back: button = NARU_BUTTON_BACK
+        case .forward: button = NARU_BUTTON_FORWARD
+        }
+        mouseButton(button, down: down, x, y)
+    }
+
+    @MainActor func focusIn(capsLock: Bool) {
+        focusIn(leds: capsLock ? UInt32(NARU_LED_CAPS_LOCK) : 0)
+    }
+}
+
 /// The renderer copies the engine's HDR plane through the session (protocol thread, inside
 /// `upload`; `engineHandle` is valid until naru_session_free, which joins that thread).
 extension RDPSession: HDRPlaneSource {
