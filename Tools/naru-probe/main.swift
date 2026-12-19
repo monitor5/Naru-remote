@@ -32,6 +32,13 @@
 //   --flood-at T N           at T seconds: N layouts in a tight loop (alternating the last
 //                            --layout-at SPEC with the initial one), to see coalescing
 // Every monitor report is printed ("monitors: …"); the exit code is also 1 when a check failed.
+//
+// Baseline (scripts/bench/baseline, docs/refactor/baseline.md):
+//   --frame-log FILE         one arrival time per frame (seconds since start) written at the end
+//   --input-lat FILE         from 2 s after connect until the end, every 50-100 ms one key
+//                            (scancode 0x76, F24) down+up; the uptime (CLOCK_UPTIME_RAW, ns) of
+//                            each send goes to FILE. scripts/bench/baseline/wlog.dylib records
+//                            the socket writes on the same clock (input -> wire latency).
 
 import CoreGraphics
 import Foundation
@@ -56,6 +63,8 @@ final class Probe {
     var firstFrameAt: Date?
     /// Arrival gap between consecutive frames (baseline: regularity and the longest freeze).
     var frameGapsMs: [Float] = []
+    /// Arrival time of every frame, seconds since `started` (--frame-log; scripts/bench/baseline).
+    var frameTimes: [Double] = []
     var lastFrameAt: Date?
     var states: [String] = []
     var disconnectReason = ""
@@ -100,6 +109,8 @@ var hammer = false
 var hammerAll = false
 var suppressAt: Double?
 var trustCert = false
+var inputLatPath: String? // --input-lat FILE (see the header)
+var frameLogPath: String? // --frame-log FILE: one arrival time per frame (s since start), for scripts/bench
 // liveness (docs/handoff/liveness.md): one liveness line per second in every state, and
 // network / sleep events injected at times counted from the start (simulated NWPathMonitor)
 var showLiveness = false
@@ -385,6 +396,8 @@ while let a = argsIter.next() {
     case "--png": pngPath = argsIter.next()
     case "--log": logLevel = Int(argsIter.next() ?? "") ?? logLevel
     case "--trust": trustCert = true
+    case "--frame-log": frameLogPath = argsIter.next()
+    case "--input-lat": inputLatPath = argsIter.next()
     case "--input": sendInput = true
     case "--no-stats": showStats = false
     case "--cycles": cycles = max(1, Int(argsIter.next() ?? "") ?? 1)
@@ -503,6 +516,7 @@ cb.frame_updated = { user, rects, count in
     if p.firstFrameAt == nil { p.firstFrameAt = now }
     if let last = p.lastFrameAt { p.frameGapsMs.append(Float(now.timeIntervalSince(last) * 1000)) }
     p.lastFrameAt = now
+    if frameLogPath != nil { p.frameTimes.append(now.timeIntervalSince(p.started)) }
     if let rects {
         for i in 0..<Int(count) {
             p.dirtyPixels += Int(rects[i].w) * Int(rects[i].h)
@@ -712,6 +726,24 @@ if showLiveness {
 }
 // Always resumed: releasing a dispatch source that was never resumed traps (exit 133).
 livenessTimer.resume()
+// --input-lat: key bursts with their send times (input -> socket write latency, wlog.dylib)
+var inputLatStop = false
+var inputLatThread: Thread?
+if let path = inputLatPath {
+    let t = Thread {
+        Thread.sleep(forTimeInterval: 2)
+        var sends: [UInt64] = []
+        while !inputLatStop {
+            sends.append(clock_gettime_nsec_np(CLOCK_UPTIME_RAW))
+            naru_send_scancode(session, 0x76, true, false)
+            naru_send_scancode(session, 0x76, false, false)
+            Thread.sleep(forTimeInterval: Double.random(in: 0.05...0.1))
+        }
+        try? (sends.map(String.init).joined(separator: "\n") + "\n").write(toFile: path, atomically: true, encoding: .utf8)
+    }
+    inputLatThread = t
+    t.start()
+}
 for (t, a) in inputEvents {
     DispatchQueue.global().asyncAfter(deadline: .now() + t) {
         switch a {
@@ -831,6 +863,8 @@ if probe.done.wait(timeout: .now() + half) == .timedOut {
 }
 }
 statsTimer.cancel()
+inputLatStop = true
+if inputLatThread != nil { Thread.sleep(forTimeInterval: 0.15) }
 var finalReport = naru_monitor_report()
 if naru_session_get_monitor_report(session, &finalReport) { print("final monitors: " + reportLine(finalReport)) }
 if let h = hammerThread {
@@ -856,6 +890,11 @@ do {
     }
 }
 print("disconnect: \(probe.disconnectReason)")
+if let path = frameLogPath {
+    let suffix = cycles > 1 ? ".\(cycle)" : ""
+    let text = probe.frameTimes.map { String(format: "%.4f", $0) }.joined(separator: "\n") + "\n"
+    try? text.write(toFile: path + suffix, atomically: true, encoding: .utf8)
+}
 if showStats {
     if let st = probe.lastStats {
         print("stats: " + statsLine(st))

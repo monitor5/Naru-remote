@@ -3,7 +3,7 @@
 # bottom-right, never activated) against the local GFX test server. Writes RESULT lines to
 # build/perf/render/interp-<tag>.txt. Usage: interp-local.sh [timing|exact|big|leaks|all]
 set -uo pipefail
-R="$(cd "$(dirname "$0")/../../.." && pwd)"; OUT="$R/build/perf/render"; H="$R/build/perf/harness/.build/release/RenderHarness"
+R="$(cd "$(dirname "$0")/../../.." && pwd)"; OUT="$R/build/perf/render"; H="$R/.build-harness/render/release/RenderHarness"  # Tools/harness/render (run.sh builds it)
 what=${1:-all}
 server() { # port size fps motion codec
   "$R/scripts/test-gfx-server.sh" $1 --size $2 --fps $3 --motion $4 --codec $5 --logfile "$OUT/srv-$1.log" > "$OUT/srv-$1.out" 2>&1 &
