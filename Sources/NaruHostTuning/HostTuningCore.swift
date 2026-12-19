@@ -1,4 +1,5 @@
 import Foundation
+import NaruCore
 
 /// Remote PC optimizer ("원격 PC 최적화"): reads the RDP host settings of the Windows PC a session
 /// is connected to, recommends changes for this PC, applies the ones the user picked with

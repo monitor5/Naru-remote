@@ -1,4 +1,5 @@
 import Foundation
+import NaruCore
 
 extension HostTuning {
     // MARK: Session observation (filled by the session layer from RDPSession statistics)

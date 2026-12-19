@@ -1,6 +1,6 @@
 import AppKit
 import Metal
-import NaruModel
+import NaruCore
 import NaruRDP
 import QuartzCore
 

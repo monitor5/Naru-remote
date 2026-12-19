@@ -1,4 +1,5 @@
 import Foundation
+import NaruCore
 
 /// Maps a goal and what is known about the host to Naru's effective connection settings.
 public enum NaruOptimizer {

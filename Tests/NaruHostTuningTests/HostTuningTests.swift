@@ -1,5 +1,6 @@
 import XCTest
-@testable import NaruModel
+@testable import NaruCore
+@testable import NaruHostTuning
 
 typealias HT = HostTuning
 

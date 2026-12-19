@@ -13,7 +13,7 @@ Mac용 RDP 클라이언트(Windows App 대체). Swift/AppKit/Metal → C facade(
 사용자 방침: **Rev.1 출시가 목표.** Rust 리팩토링·대형 구조 분리는 이번에 하지 않는다(검토자 계획서는 사용자가 대화로 전달, P0만 반영). "30 ms 를 통으로 버리는 지연은 용납 불가."
 
 - 엔진: `Frameworks/` = 패치 0001, 0003~0011, 0014(Progressive/RFX 타일 분배), 0015(코덱 오류 계수), 0016(AV1/dav1d, `WITH_GFX_AV1=ON`). 이전 엔진은 `build/xcframework-prev5`. 0012·0013·0017·0018 번호는 비어 있다(liveness·frame-ACK 는 엔진 패치 없이 구현됨).
-- 오늘 실제 PC 에서 잡은 회귀 2건과 원인: `regression-2026-12-17.md`(숨은 오버레이가 마우스 뗌을 삼킴 / TCP 대역폭 추정치로 Retina 강등). 회선 판정은 `Sources/NaruModel/LinkPolicy.swift` 한 곳(테스트 `build/optimizer-tests`, 39개).
+- 오늘 실제 PC 에서 잡은 회귀 2건과 원인: `regression-2026-12-17.md`(숨은 오버레이가 마우스 뗌을 삼킴 / TCP 대역폭 추정치로 Retina 강등). 회선 판정은 `Sources/NaruCore/LinkPolicy.swift` 한 곳(테스트 `build/optimizer-tests`, 39개).
 - 표시 지연(`present-latency.md`): 창 모드 60 Hz 에서 연속 프레임의 커밋→화면이 33 ms 고정이었다. **late-latch(`presentJIT`)와 포인터 즉시 전송을 기본 켜짐으로 변경**(끄기: `NARU_PRESENT_JIT=0` / `defaults write app.naru.Naru NaruLowLatencyPresent -bool NO`, `NARU_INPUT_IMMEDIATE_MOVE=0` / `NaruImmediatePointer`). 실제 PC 실측(오케스트레이터, `NARU_PRESENT_DEBUG=1`): 기본 33.2/34.3 ms → JIT 28.2/34.3 ms(커밋→화면 p50/p95), 1-refresh 간격 비율 98.9 % → 98.8 %(동일). 동기 켠 창 모드의 하한은 도착→화면 평균 T/2+T(60 Hz 25 ms). 그 아래로 가려면 ① 120 Hz 화면 ② 전체 화면 direct-to-display(미측정) ③ `NARU_PRESENT_NOVSYNC`(실험, 앱 안에서는 더 나빴고 tearing 미판정 — 비권장).
 - 입력 보호(`liveness.md`, 항상 켜짐): 링 포화 시 뗌을 버리지 않음, 재연결 뒤 눌린 키·버튼 해제. 단위 테스트 `build/liveness/input-test/run.sh` 33/33(오케스트레이터 재실행 확인).
 - 기본 꺼짐으로 들어간 것(실제 PC 검증 전): 연결 감시(`NARU_LIVENESS=1`/`NaruLiveness`, 체크리스트 liveness.md §8), 프레임 ACK(`NARU_FRAMEACK`, frame-ack.md §5; Windows 는 StartFrame 시각이 0 이라 auto 가 동작하지 않음 → RTT 상승분 정책 필요).

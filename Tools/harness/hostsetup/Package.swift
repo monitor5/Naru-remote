@@ -1,7 +1,7 @@
 // swift-tools-version: 5.10
 // hs-client: the e2e client for the host setup runtime (docs/handoff/hostsetup-runtime.md).
 // Sources/HostSetupCore -> Sources/NaruSession/HostSetup/Core (pure part, its own module here),
-// Sources/NaruRDP -> the facade, Sources/NaruModel -> the model (HostTuning.Flow), Frameworks -> the live engine.
+// Sources/NaruRDP -> the facade, Sources/NaruCore + Sources/NaruHostTuning -> the model (HostTuning.Flow), Frameworks -> the live engine.
 // Unit tests live in the root package (Tests/NaruSessionTests/HostSetup). Run: ./run.sh
 import PackageDescription
 
@@ -26,8 +26,9 @@ let package = Package(
                 .linkedFramework("Metal"), .linkedFramework("IOSurface"),
             ]
         ),
-        .target(name: "NaruModel", path: "Sources/NaruModel"),
-        .target(name: "HostSetupCore", dependencies: ["NaruModel"], path: "Sources/HostSetupCore"),
-        .executableTarget(name: "hs-client", dependencies: ["NaruRDP", "HostSetupCore", "NaruModel"], path: "Sources/hs-client"),
+        .target(name: "NaruCore", path: "Sources/NaruCore"),
+        .target(name: "NaruHostTuning", dependencies: ["NaruCore"], path: "Sources/NaruHostTuning"),
+        .target(name: "HostSetupCore", dependencies: ["NaruCore", "NaruHostTuning"], path: "Sources/HostSetupCore"),
+        .executableTarget(name: "hs-client", dependencies: ["NaruRDP", "HostSetupCore", "NaruCore"], path: "Sources/hs-client"),
     ]
 )

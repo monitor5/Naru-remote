@@ -6,7 +6,7 @@ UI done** (21:10); waiting for the runtime side to wire the sheet and for checks
 
 ## API (contract with the runtime agent — read first)
 
-All in `NaruModel`, files under `Sources/NaruModel/HostTuning/`. Namespace `HostTuning` (enum).
+All in `NaruHostTuning`, files under `Sources/NaruHostTuning/`. Namespace `HostTuning` (enum).
 
 - `HostTuning.shareName = "Naru-Setup"` — drive name the runtime shares (`\\tsclient\Naru-Setup`).
 - `HostTuning.catalog: [HostTuning.Item]`, `HostTuning.displayOnly: [HostTuning.DisplayValue]`.
@@ -37,7 +37,7 @@ All in `NaruModel`, files under `Sources/NaruModel/HostTuning/`. Namespace `Host
 Exact signatures: see the source; this list is kept in step with it.
 
 ### Status 20:40 — the API above COMPILES (`swift build --target NaruModel`). Notes for the runtime agent
-- Files: `Sources/NaruModel/HostTuning/{HostTuningCore,HostTuningCatalog,HostTuningFacts,HostTuningScripts,
+- Files: `Sources/NaruHostTuning/{HostTuningCore,HostTuningCatalog,HostTuningFacts,HostTuningScripts,
   HostTuningRecommend,HostTuningRecord,HostTuningFlow,HostTuningRunner,NaruOptimizer}.swift`.
 - `readRunLine(share:)` returns a `RunLine` (`.text`, `.elevated`, `.marker`), not a String.
   Text: `cmd /c type \\tsclient\<share>\q.ps1 | powershell -NoProfile -Command - > \\tsclient\<share>\q.out 2>&1`.
@@ -68,7 +68,7 @@ Exact signatures: see the source; this list is kept in step with it.
 
 | Piece | File |
 |---|---|
-| Types: `ValueRef`, `ValueState`, `Change`, `RunLine`, `ApplyPlan` | `Sources/NaruModel/HostTuning/HostTuningCore.swift` |
+| Types: `ValueRef`, `ValueState`, `Change`, `RunLine`, `ApplyPlan` | `Sources/NaruHostTuning/HostTuningCore.swift` |
 | Catalog (8 writable items, 8 display-only values, extra reads) with sources | `HostTuningCatalog.swift` |
 | `Facts`, tolerant `parseFacts`, `classify` / `hardwareClass` / `blockReasons` | `HostTuningFacts.swift` |
 | `readScript`, `readRunLine`, `applyPlan` (apply.cmd + direct lines), `parseApplyLog` | `HostTuningScripts.swift` |

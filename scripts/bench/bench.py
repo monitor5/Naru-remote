@@ -15,7 +15,7 @@ RELAY = os.path.join(ROOT, "scripts", "bench", "relay.py")
 OUT = os.environ.get("NARU_BENCH_OUT", os.path.join(ROOT, "build", "bench"))
 RAW = os.path.join(OUT, "raw")
 CONFIG = os.path.join(OUT, "config")
-# the app's own default graphics options (Sources/NaruModel/ConnectionArguments.swift, codec auto)
+# the app's own default graphics options (Sources/NaruCore/ConnectionArguments.swift, codec auto)
 APP_GFX = ["/bpp:32", "/gfx:AVC444:on,AVC420:on,progressive:on,RFX:on", "/network:auto"]
 # ports: NARU_BENCH_PORT (server), +1 (relay). Default 34320 keeps clear of other test servers.
 SPORT = int(os.environ.get("NARU_BENCH_PORT", "34320"))

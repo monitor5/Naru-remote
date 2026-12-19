@@ -39,7 +39,7 @@ Deliverables:
   - `tests/perf.py`: throughput and 10k listing.
 - `asan-build.sh`: the same engine built with AddressSanitizer, plus an ASan naru-probe.
 - `swift/model-test.swift`: unit checks for the new model code. Build with
-  `swiftc Sources/NaruModel/*.swift model-test.swift`.
+  `swiftc Sources/NaruCore/*.swift model-test.swift`.
 - `b/`: part B: `avserver.c` (rdpsnd, audin, rdpecam and SCARD ioctls) and scripts.
   `b/FINDINGS.md` has the full evidence.
 

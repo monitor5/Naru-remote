@@ -1,5 +1,6 @@
 import XCTest
-@testable import NaruModel
+@testable import NaruCore
+@testable import NaruHostTuning
 
 /// The flow state machine against the simulated host.
 final class FlowTests: XCTestCase {

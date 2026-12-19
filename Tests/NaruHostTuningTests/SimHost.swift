@@ -1,5 +1,6 @@
 import Foundation
-@testable import NaruModel
+@testable import NaruCore
+@testable import NaruHostTuning
 
 /// A simulated Windows PC: a registry, the `\\tsclient\Naru-Setup` share, and a semantic executor for
 /// exactly the commands our generators produce (it parses them; anything it does not understand fails

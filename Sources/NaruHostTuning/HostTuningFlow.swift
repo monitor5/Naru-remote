@@ -1,4 +1,5 @@
 import Foundation
+import NaruCore
 
 extension HostTuning {
     public typealias FlowKind = HostTuningFlowKind

@@ -1,6 +1,6 @@
 import AppKit
 import XCTest
-import NaruModel
+import NaruCore
 @testable import NaruSession
 
 @MainActor

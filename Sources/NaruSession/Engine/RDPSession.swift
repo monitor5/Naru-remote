@@ -1,6 +1,6 @@
 import Foundation
 import QuartzCore
-import NaruModel
+import NaruCore
 import NaruRDP
 import os
 

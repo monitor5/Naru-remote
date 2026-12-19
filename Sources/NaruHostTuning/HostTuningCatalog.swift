@@ -1,4 +1,5 @@
 import Foundation
+import NaruCore
 
 // The catalog: every remote-PC setting the optimizer reads, and the few it may write.
 // Semantics were checked against primary sources on 2026-12-17 (docs/handoff/optimizer.md §Catalog;

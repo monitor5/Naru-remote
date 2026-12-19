@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
-import NaruModel
+import NaruCore
+import NaruHostTuning
 import NaruRDP
 import SwiftUI
 

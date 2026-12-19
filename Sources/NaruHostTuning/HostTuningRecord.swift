@@ -1,4 +1,5 @@
 import Foundation
+import NaruCore
 
 extension HostTuning {
     /// What Naru changed on one host, saved BEFORE the write runs (so undo works even if the app

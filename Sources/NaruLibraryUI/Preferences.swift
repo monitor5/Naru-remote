@@ -1,5 +1,5 @@
 import Foundation
-import NaruModel
+import NaruCore
 import os
 
 /// App-level preferences stored in `UserDefaults`. The keys are public because the app

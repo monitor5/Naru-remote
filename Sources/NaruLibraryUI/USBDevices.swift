@@ -1,7 +1,7 @@
 import Foundation
 import IOKit
 import IOKit.usb
-import NaruModel
+import NaruCore
 import SwiftUI
 
 // USB device list for the profile editor (USB redirection, see docs/handoff/usb.md).

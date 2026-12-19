@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import NaruCore
 
 /// Observable wrapper around `HostTuning.Flow` shared by the session layer (which executes the effects)
 /// and the SwiftUI views in NaruLibraryUI (which show `flow` and send the user's choices).

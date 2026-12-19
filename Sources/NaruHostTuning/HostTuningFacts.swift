@@ -1,4 +1,5 @@
 import Foundation
+import NaruCore
 
 extension HostTuning {
     /// What the read script found on the remote PC (`q.json`). Every field is optional: a part the

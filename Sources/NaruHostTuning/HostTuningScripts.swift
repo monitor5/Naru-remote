@@ -1,4 +1,5 @@
 import Foundation
+import NaruCore
 
 // Generators for what runs on the remote PC.
 //

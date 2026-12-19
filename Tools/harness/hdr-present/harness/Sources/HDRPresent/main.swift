@@ -7,7 +7,7 @@
 import AppKit
 import HDRFeed
 @preconcurrency import Metal
-import NaruModel
+import NaruCore
 import NaruRDP
 @testable import NaruSession
 

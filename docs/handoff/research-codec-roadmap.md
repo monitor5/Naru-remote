@@ -49,7 +49,7 @@ WP1–WP3이 "렉·끊김"을 가장 많이 줄인다. WP4는 사용자가 바�
 
 ### 1.1 광고하는 capset과 flag, 그리고 시점
 
-- 앱 인자: 코덱 `.auto`일 때 `/gfx:AVC444:on,AVC420:on,HEVC:on,progressive:on,RFX:on`(코드 `Sources/NaruModel/ConnectionArguments.swift:34`). `HEVC:on`은 `GfxCodecHEVC`와 `GfxCodecHEVC444`를 둘 다 켠다(코드 `client/common/cmdline.c:2759-2763`). `HEVC:i420` / `HEVC:i444`도 받는다(같은 파일 2740-2756). `.avc420`과 `.progressive` 모드는 HEVC를 넣지 않는다(34-38행).
+- 앱 인자: 코덱 `.auto`일 때 `/gfx:AVC444:on,AVC420:on,HEVC:on,progressive:on,RFX:on`(코드 `Sources/NaruCore/ConnectionArguments.swift:34`). `HEVC:on`은 `GfxCodecHEVC`와 `GfxCodecHEVC444`를 둘 다 켠다(코드 `client/common/cmdline.c:2759-2763`). `HEVC:i420` / `HEVC:i444`도 받는다(같은 파일 2740-2756). `.avc420`과 `.progressive` 모드는 HEVC를 넣지 않는다(34-38행).
 - 엔진 빌드: `WITH_GFX_AZURE=ON`이 기본(코드 `scripts/build-freerdp.sh:42, 100`). `WITH_GFX_AV1`은 지정하지 않았으므로 꺼져 있다.
 - capset 전송: 채널이 열릴 때 한 번(`rdpgfx_send_supported_caps`) 보낸다. 10.7까지의 표준 capset 다음에, `freerdp_image_scaling_supported()`가 참이면 11.1/11.2/11.3/11.5를 덧붙인다(코드 `rdpgfx_main.c:606-654`). Naru는 `naru_register_image_scaler()`로 이 조건을 만족시킨다(`hevc.md`).
   - `HEVC_ENABLE 0x400`: 11.2 이상, `rdpgfx_hevc_enabled()`가 참일 때. 이 함수는 설정과 `freerdp_codec_supported(HEVC_I420)`, 즉 패치 0001의 64×64 IDR probe를 본다(코드 `rdpgfx_main.c:399-413, 627-628`).

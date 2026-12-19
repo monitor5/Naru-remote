@@ -1,5 +1,5 @@
 import Foundation
-import NaruModel
+import NaruCore
 import XCTest
 @testable import NaruSession
 

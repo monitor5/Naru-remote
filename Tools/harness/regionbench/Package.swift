@@ -16,8 +16,9 @@ let package = Package(
                             .headerSearchPath("clipboard"), .headerSearchPath("channels"),
                             .unsafeFlags(["-Wno-deprecated-declarations", "-fobjc-arc"])],
                 linkerSettings: ["z", "cups"].map { .linkedLibrary($0) } + fw.map { .linkedFramework($0) }),
-        .target(name: "NaruModel", path: "Sources/NaruModel"),
-        .target(name: "NaruSession", dependencies: ["NaruRDP", "NaruModel"], path: "Sources/NaruSession"),
+        .target(name: "NaruCore", path: "Sources/NaruCore"),
+        .target(name: "NaruHostTuning", dependencies: ["NaruCore"], path: "Sources/NaruHostTuning"),
+        .target(name: "NaruSession", dependencies: ["NaruRDP", "NaruCore", "NaruHostTuning"], path: "Sources/NaruSession"),
         .executableTarget(name: "regionbench", dependencies: ["NaruSession", "NaruRDP"], path: "Sources/regionbench"),
     ]
 )

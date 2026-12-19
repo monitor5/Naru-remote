@@ -1,5 +1,6 @@
 import Foundation
-import NaruModel
+import NaruCore
+import NaruHostTuning
 
 // Strings of the remote PC optimizer (settings section and flow sheet). English here, Korean in
 // `HostTuningKorean.table` (consulted by `L10n.tr` after `KoreanStrings.table`).

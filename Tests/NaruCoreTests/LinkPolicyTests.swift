@@ -1,5 +1,5 @@
 import XCTest
-@testable import NaruModel
+@testable import NaruCore
 
 final class LinkPolicyTests: XCTestCase {
     /// Real host 2026-12-17: TCP on a LAN, quiet desktop. Reported 512 → 4377 → 12 900 kbit/s

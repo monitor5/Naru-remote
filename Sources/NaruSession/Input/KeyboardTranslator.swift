@@ -1,5 +1,5 @@
 import Foundation
-import NaruModel
+import NaruCore
 import NaruRDP
 
 /// Pure, UI-free translator from Mac key events to RDP keyboard input.

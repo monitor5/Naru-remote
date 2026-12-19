@@ -9,7 +9,7 @@
 // Prints one "RESULT {json}" line per measurement.
 import AppKit
 import Metal
-import NaruModel
+import NaruCore
 import NaruRDP
 @testable import NaruSession
 

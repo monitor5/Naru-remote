@@ -96,7 +96,7 @@ Shape:
 
 ## 2. User-facing modes, profile fields, runtime behaviour
 
-### Profile model (landed: `Sources/NaruModel/ConnectionProfile.swift`)
+### Profile model (landed: `Sources/NaruCore/ConnectionProfile.swift`)
 An explicit per-profile layout, one entry per remote monitor (or per display for split ones):
 ```swift
 public enum MonitorMode: String { case single, multi }      // DisplaySettings.monitorMode, default .single
@@ -237,7 +237,7 @@ for the manual “Refresh Displays” menu item. On a report the session recompu
 
 ## 3. Geometry
 
-Source and tests: `build/multimon-tests/geom/` (copy the source into `Sources/NaruModel/` or a
+Source and tests: `build/multimon-tests/geom/` (copy the source into `Sources/NaruCore/` or a
 new `Sources/NaruMultiMon/` target when implementing; it has no dependencies).
 
 API:
@@ -554,8 +554,8 @@ at (-1920,249)):
 | `Sources/NaruSession/MultiMonitor/MultiMonitorLayout.swift` | geometry (slots: displays, columns, windows) |
 | `Sources/NaruSession/MultiMonitor/MonitorPlan.swift` | profile entries + connected displays → slots, fallbacks |
 | `Sources/NaruSession/MultiMonitor/DisplayArrangement.swift` | NSScreen → LocalDisplay; DisplayArrangementObserver |
-| `Sources/NaruModel/SettledChangeDetector.swift` | settling detector + DisplayChangeTriggers (notification + CG callback) |
-| `Sources/NaruModel/ConnectionProfile.swift` | `monitorMode`, `monitors: [MonitorEntry]`, `useNotchArea`, `MonitorEntry`, `FailableDecodable` |
+| `Sources/NaruCore/SettledChangeDetector.swift` | settling detector + DisplayChangeTriggers (notification + CG callback) |
+| `Sources/NaruCore/ConnectionProfile.swift` | `monitorMode`, `monitors: [MonitorEntry]`, `useNotchArea`, `MonitorEntry`, `FailableDecodable` |
 | `Sources/NaruLibraryUI/DisplayChooser.swift` | layout editor, miniature, DisplayInventoryMonitor |
 | `Sources/NaruLibraryUI/ProfileEditor.swift` | `DisplaysSection` in the Display tab; validation line |
 | `Sources/NaruLibraryUI/Strings.swift`, `KoreanStrings.swift` | strings above |

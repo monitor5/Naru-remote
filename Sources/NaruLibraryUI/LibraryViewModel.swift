@@ -1,7 +1,7 @@
 import AppKit
 import Combine
 import Foundation
-import NaruModel
+import NaruCore
 import UniformTypeIdentifiers
 
 enum SidebarItem: Hashable {

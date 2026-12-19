@@ -1,4 +1,4 @@
-import NaruModel
+import NaruCore
 import SwiftUI
 
 /// App-level preferences (Naru ▸ Settings…). Writes straight to `UserDefaults`.

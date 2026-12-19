@@ -30,7 +30,7 @@ Windows App을 대체하는 네이티브 Mac RDP 클라이언트. Swift/AppKit/M
 
 ```bash
 swift build                                   # 앱·프로브 전체 빌드
-swift test                                    # 단위 테스트(Tests/: NaruModel·NaruSession·NaruRDP)
+swift test                                    # 단위 테스트(Tests/: NaruCore·NaruHostTuning·NaruSession·NaruRDP)
 scripts/test.sh                               # 빌드+단위 테스트+화면 없는 루프백 묶음(clip·hostsetup·interp·uploadbench·hdr-present), 묶음마다 PASS/FAIL 한 줄
 scripts/test.sh --onscreen                    # 위 + 화면 하네스(잠금 해제 필요, 작은 창)
 bash scripts/make-app.sh                      # dist/Naru.app 패키징

@@ -1,6 +1,6 @@
 import AppKit
 import CoreGraphics
-import NaruModel
+import NaruCore
 import SwiftUI
 
 /// One Mac display as the profile editor shows it. Displays are remembered by UUID

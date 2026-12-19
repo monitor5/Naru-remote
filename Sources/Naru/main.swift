@@ -6,7 +6,7 @@
 
 import AppKit
 import NaruLibraryUI
-import NaruModel
+import NaruCore
 import NaruRDP
 import NaruSession
 

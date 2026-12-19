@@ -5,7 +5,8 @@
 //   HSTest panel PORT    (hs-server)  menu action → panel + NaruSetup drive; no focus → manual path,
 //                                     nothing typed; panel closed → drive removed
 import AppKit
-import NaruModel
+import NaruCore
+import NaruHostTuning
 import NaruRDP
 @testable import NaruSession
 
