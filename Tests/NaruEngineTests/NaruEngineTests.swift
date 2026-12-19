@@ -15,4 +15,5 @@ final class NaruEngineTests: XCTestCase {
     func testMonitors() { run("monitors", minChecks: 40, naru_test_monitors) }
     func testClipConvert() { run("clip convert", minChecks: 184, naru_test_clip_convert) }
     func testReconnectPolicy() { run("reconnect policy", minChecks: 24, naru_test_reconnect_policy) }
+    func testLivenessVerdict() { run("liveness verdict", minChecks: 44, naru_test_liveness_verdict) }
 }
