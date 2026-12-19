@@ -1,5 +1,5 @@
 // swift-tools-version: 5.10
-// Tests for the host setup runtime (build/handoff/hostsetup-runtime.md).
+// Tests for the host setup runtime (docs/handoff/hostsetup-runtime.md).
 // Sources/HostSetupCore -> Sources/NaruSession/HostSetup/Core (pure part, its own module here),
 // Sources/NaruRDP -> the facade, Sources/NaruModel -> the model (HostTuning.Flow), Frameworks -> the live engine.
 //   swift test --scratch-path ../../.build-hostsetup-tests            unit tests (virtual clock)
@@ -15,7 +15,7 @@ let package = Package(
             name: "NaruRDP",
             dependencies: ["FreeRDP"],
             path: "Sources/NaruRDP",
-            cSettings: [.unsafeFlags(["-Wno-deprecated-declarations", "-fobjc-arc"])],
+            cSettings: [.headerSearchPath("session"), .headerSearchPath("input"), .headerSearchPath("graphics"), .headerSearchPath("clipboard"), .headerSearchPath("channels"), .unsafeFlags(["-Wno-deprecated-declarations", "-fobjc-arc"])],
             linkerSettings: [
                 .linkedLibrary("z"), .linkedLibrary("cups"),
                 .linkedFramework("Accelerate"), .linkedFramework("AppKit"), .linkedFramework("AudioToolbox"),

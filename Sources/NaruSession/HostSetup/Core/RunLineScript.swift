@@ -1,4 +1,4 @@
-// Host setup runtime (build/handoff/hostsetup-runtime.md), pure part: what is typed into the
+// Host setup runtime (docs/handoff/hostsetup-runtime.md), pure part: what is typed into the
 // remote Run dialog and in which order. No AppKit, no engine: unit-tested in
 // build/hostsetup-tests (the folder is symlinked there as its own module).
 

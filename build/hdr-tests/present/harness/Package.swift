@@ -13,7 +13,7 @@ let package = Package(
     targets: [
         .binaryTarget(name: "FreeRDP", path: "Frameworks/FreeRDP.xcframework"),
         .target(name: "NaruRDP", dependencies: ["FreeRDP"], path: "Sources/NaruRDP",
-                cSettings: [.unsafeFlags(["-Wno-deprecated-declarations", "-fobjc-arc"])],
+                cSettings: [.headerSearchPath("session"), .headerSearchPath("input"), .headerSearchPath("graphics"), .headerSearchPath("clipboard"), .headerSearchPath("channels"), .unsafeFlags(["-Wno-deprecated-declarations", "-fobjc-arc"])],
                 linkerSettings: ["z","cups"].map { .linkedLibrary($0) } + fw.map { .linkedFramework($0) }),
         .target(name: "NaruModel", path: "Sources/NaruModel"),
         .target(name: "NaruSession", dependencies: ["NaruRDP", "NaruModel"], path: "Sources/NaruSession"),

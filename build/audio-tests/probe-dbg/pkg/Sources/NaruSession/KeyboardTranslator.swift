@@ -16,7 +16,7 @@ import NaruRDP
 /// - macOS drops keyUp for keys released while ⌘ is held: when the last ⌘ key goes up every
 ///   non-modifier key still marked down is released.
 ///
-/// See `build/handoff/keyboard.md` for the full design notes.
+/// See `docs/handoff/keyboard.md` for the full design notes.
 final class KeyboardTranslator {
     typealias ScancodeLookup = (UInt16) -> UInt32
 

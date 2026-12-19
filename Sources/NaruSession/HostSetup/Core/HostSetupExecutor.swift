@@ -1,5 +1,5 @@
 // Host setup runtime, pure part: executes the effects of a setup flow (HostTuning.Flow in
-// NaruModel emits them; see build/handoff/optimizer.md) against the session: files into the
+// NaruModel emits them; see docs/handoff/optimizer.md) against the session: files into the
 // exchange folder, one line into the Run dialog (automatic path) or onto the clipboard (manual
 // path), marker files, the UAC wait. It reports what happened; deciding what comes next is the
 // flow's job.

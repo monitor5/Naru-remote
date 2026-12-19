@@ -2,7 +2,7 @@ import Foundation
 import Metal
 import QuartzCore
 
-// interp-harness: measurements for build/handoff/interpolation.md.
+// interp-harness: measurements for docs/handoff/interpolation.md.
 //   exact   <w> <h> <scenario> <mult> <outdir>
 //   timing  <w> <h> <scenario> <srcfps> <hz> <mode:off|auto|2|3|4> <seconds> [jitter]
 //   cycles  <n>

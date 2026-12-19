@@ -1,1 +1,1 @@
-../../../../../../Sources/NaruSession/KeyboardTranslator.swift
+../../../../../../Sources/NaruSession/Input/KeyboardTranslator.swift

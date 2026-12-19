@@ -1,8 +1,8 @@
 #!/bin/bash
-# Frame interpolation on the real Windows host, harness part only (build/winhost/README.md rules):
+# Frame interpolation on the real Windows host, harness part only (Tools/winhost/README.md rules):
 # NO input, NO settings, one LOCK hold, <= ~60 s. The orchestrator first starts, in the user's
 # session, a self-closing console that scrolls for ~40 s and then floods (see the request in
-# build/handoff/interpolation.md §7 "Real-host run"), then runs this script within ~5 s:
+# docs/handoff/interpolation.md §7 "Real-host run"), then runs this script within ~5 s:
 #     build/perf/winhost-render2.sh [seconds since the console started, default 5]
 # The RenderHarness window (480x300 pt, alpha 0.2, bottom-right, never activated) reconnects to the
 # same session at a fixed 1920x1080 over UDP. Timeline (from console start):
@@ -10,7 +10,7 @@
 #   flood phase (from 44 s): x2@120 with exactness readback, auto@120
 # Output: build/perf/render/winhost2-raw.txt (RESULT json), winhost2.txt (compact lines).
 set -uo pipefail
-R="$(cd "$(dirname "$0")/../.." && pwd)"; W="$R/build/winhost"; OUT="$R/build/perf/render"
+R="$(cd "$(dirname "$0")/../.." && pwd)"; W="$R/Tools/winhost"; OUT="$R/build/perf/render"
 LOCK="$W/LOCK"; mkdir -p "$OUT"
 since=${1:-5}
 source "$W/winhost.env"

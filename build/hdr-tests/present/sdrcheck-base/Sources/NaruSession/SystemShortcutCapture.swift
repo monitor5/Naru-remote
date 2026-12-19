@@ -1,1 +1,1 @@
-../../../../../../Sources/NaruSession/SystemShortcutCapture.swift
+../../../../../../Sources/NaruSession/Input/SystemShortcutCapture.swift

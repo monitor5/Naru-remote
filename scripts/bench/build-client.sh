@@ -19,6 +19,8 @@ if [ "${NARU_BENCH_SNAPSHOT:-}" = keep ] && [ -d "$SNAP" ]; then
 else
   cp -R "$ROOT/Sources/NaruRDP/." "$SNAP.new/"
 fi
+# The facade is grouped into sub-folders (session/, input/, graphics/, ...): flatten the snapshot.
+find "$SNAP.new" -mindepth 2 -type f \( -name '*.c' -o -name '*.m' -o -name '*.h' \) -not -path '*/include/*' -exec mv {} "$SNAP.new/" \;
 OBJ="$(dirname "$OUT")/obj"; rm -rf "$OBJ"; mkdir -p "$OBJ"
 CFLAGS=(-O2 -g -arch arm64 -mmacosx-version-min=14.0 -Wno-deprecated-declarations
         -I"$SNAP.new/include" -I"$SNAP.new" -I"$XC/Headers")

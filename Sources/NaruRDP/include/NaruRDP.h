@@ -50,7 +50,7 @@ extern "C"
 		bool unstable;           /* gave up: the connection kept being closed right after every
 		                          * automatic reconnect (e.g. another client signing in to the
 		                          * same account and both sides reconnecting) */
-		/* ---- appended (liveness, build/handoff/liveness.md) ---- */
+		/* ---- appended (liveness, docs/handoff/liveness.md) ---- */
 		bool network_failure;    /* ended because the server could not be reached (link
 		                          * declared dead / reconnect attempts failed or timed out for
 		                          * the give-up period) — not a server decision, not the user.
@@ -257,7 +257,7 @@ extern "C"
 	/* What the engine really negotiated / is doing, for a HUD. Strings are NUL terminated
 	 * UTF-8; an empty string means "not known". Refreshed on the protocol thread about twice a
 	 * second (and once right after connecting), so values lag by up to ~0.5 s. Rates are over
-	 * the last refresh interval. See build/handoff/engine.md for where each value comes from. */
+	 * the last refresh interval. See docs/handoff/engine.md for where each value comes from. */
 	typedef struct
 	{
 		/* "TCP", "UDP + TCP" (graphics measured to arrive over the UDP tunnel), "TCP + UDP
@@ -355,7 +355,7 @@ extern "C"
 	 * from any thread. */
 	bool naru_session_get_stats(naru_session* session, naru_stats* out);
 
-	/* ---- monitors ---- (multi-monitor; naru_monitors.c, build/handoff/multimon.md §4) -- */
+	/* ---- monitors ---- (multi-monitor; naru_monitors.c, docs/handoff/multimon.md §4) -- */
 
 	/* A remote desktop spanning several remote monitors. Coordinates are remote desktop
 	 * pixels with the primary's top-left at (0,0), y down; other monitors may be negative.
@@ -501,7 +501,7 @@ extern "C"
 	void naru_session_set_monitor_callback(naru_session* session, naru_monitor_report_fn fn,
 	                                       void* user);
 
-	/* ---- colour / HDR ---- (naru_colour.c, build/handoff/hdr.md) ------------------------ */
+	/* ---- colour / HDR ---- (naru_colour.c, docs/handoff/hdr.md) ------------------------ */
 	/* BEGIN colour section (colour-engine agent; additive only) */
 
 	/* How the engine turns the video stream into the 8-bit sRGB framebuffer
@@ -580,7 +580,7 @@ extern "C"
 
 	/* END colour section */
 
-	/* ---- drives during a session ---- (naru_drives.c; build/handoff/hostsetup-runtime.md) */
+	/* ---- drives during a session ---- (naru_drives.c; docs/handoff/hostsetup-runtime.md) */
 
 	/* Shares a Mac folder as a drive while the session runs (rdpdr device announce) and
 	 * removes it again. Used by the remote PC setup helper for its exchange folder. The rdpdr
@@ -621,7 +621,7 @@ extern "C"
 	 * naru_send_unicode is silently dropped by the engine otherwise. */
 	bool naru_session_unicode_input(naru_session* session);
 
-	/* ---- link liveness (naru_liveness.c, build/handoff/liveness.md) ------------------ */
+	/* ---- link liveness (naru_liveness.c, docs/handoff/liveness.md) ------------------ */
 
 	typedef enum
 	{

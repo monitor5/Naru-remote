@@ -512,7 +512,7 @@ public struct PerformanceSettings: Codable, Hashable, Sendable {
     public var desktopComposition: Bool = true
     /// UDP transport (MS-RDPEUDP2) next to TCP. Works against real Windows 11 (graphics over
     /// RDP-UDP2, verified) but stays OFF by default until two stalls measured on 2026-12-17 are
-    /// fixed (build/handoff/research-engine-roadmap.md WP4, WP5): when the UDP path dies mid-session
+    /// fixed (docs/handoff/research-engine-roadmap.md WP4, WP5): when the UDP path dies mid-session
     /// the picture freezes ~16.5 s before a reconnect, and a server that does not offer UDP
     /// (FreeRDP-based) delays the connect by 3 s. Turn the default on once those are gone.
     public var udpTransport: Bool = false

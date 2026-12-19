@@ -12,6 +12,6 @@ step "multi-monitor windows (≈3.5 min)"      bash build/multimon-tests/onscree
 step "interpolation on glass (local)"          bash scripts/bench/render/interp-local.sh all
 step "HDR presentation on the XDR panel (≈25 s)" bash build/hdr-tests/onscreen/run.sh
 if [ "${1:-}" = "--with-real-host" ]; then
-  step "real Windows: native-resolution switch in a session window" bash build/winhost/onscreen-realhost.sh
+  step "real Windows: native-resolution switch in a session window" bash Tools/winhost/onscreen-realhost.sh
 fi
 echo; echo "logs: build/onscreen-logs/"

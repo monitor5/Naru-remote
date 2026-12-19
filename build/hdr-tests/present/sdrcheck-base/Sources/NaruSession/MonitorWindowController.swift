@@ -1,1 +1,1 @@
-../../../../../../Sources/NaruSession/MonitorWindowController.swift
+../../../../../../Sources/NaruSession/Window/MonitorWindowController.swift

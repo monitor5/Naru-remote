@@ -142,7 +142,7 @@ struct InterpolationTuning: Sendable {
     var sceneCutHistogramDistance = 0.6
     /// Pixel budget of the VT session at level 0. VT low-latency interpolation on macOS 27 /
     /// M1 Max fails ("Processor is not initialized") above 921 600 px except at exactly 1920×1080,
-    /// which works but takes ~87 ms instead of ~6 ms. See build/handoff/interpolation.md.
+    /// which works but takes ~87 ms instead of ~6 ms. See docs/handoff/interpolation.md.
     var maxProcessingPixels = 921_600
     /// Adaptive levels: each level halves the processing pixel count.
     var maxLevel = 2

@@ -6,7 +6,7 @@ import Foundation
 ///
 /// Everything here is pure (no I/O except `HostTuningStore`): the session layer moves files through
 /// the redirected drive `\\tsclient\Naru-Setup`, types the run lines, and feeds events to `Flow`.
-/// Design: build/handoff/design-host-setup.md, design-rdp-optimizer.md; notes: build/handoff/optimizer.md.
+/// Design: docs/handoff/design-host-setup.md, design-rdp-optimizer.md; notes: docs/handoff/optimizer.md.
 public enum HostTuning {
     /// Drive name of the temporary shared folder (seen on Windows as `\\tsclient\Naru-Setup`).
     public static let shareName = "Naru-Setup"

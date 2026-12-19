@@ -1,6 +1,6 @@
 #!/bin/bash
 # Frame-acknowledgement policies against the REAL Windows host through a userspace delay relay
-# (build/handoff/frame-ack.md §5). Rules of build/winhost/README.md: read-only (naru-probe sends
+# (docs/handoff/frame-ack.md §5). Rules of Tools/winhost/README.md: read-only (naru-probe sends
 # no input), one LOCK hold, single monitor, -clipboard, password masked, no host settings.
 #   build/frameack-tests/winhost-frameack.sh idle            # ~50 s: whatever moves (clock, cursor)
 #   build/frameack-tests/winhost-frameack.sh scroll [since]  # ~60 s, while the orchestrator's
@@ -8,7 +8,7 @@
 # Each step is its own short connection: relay 127.0.0.1:35550 -> host, added RTT, policy via
 # NARU_FRAMEACK. Output: build/frameack-tests/out/winhost-<mode>.txt (stats lines only).
 set -uo pipefail
-R="$(cd "$(dirname "$0")/../.." && pwd)"; W="$R/build/winhost"; D="$R/build/frameack-tests"
+R="$(cd "$(dirname "$0")/../.." && pwd)"; W="$R/Tools/winhost"; D="$R/build/frameack-tests"
 OUT="$D/out"; mkdir -p "$OUT"
 MODE=${1:-idle}; since=${2:-5}
 source "$W/winhost.env"

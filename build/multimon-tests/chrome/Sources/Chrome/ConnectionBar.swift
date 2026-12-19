@@ -1,1 +1,1 @@
-../../../../../Sources/NaruSession/SessionChrome/ConnectionBar.swift
+../../../../../Sources/NaruSession/Window/Chrome/ConnectionBar.swift

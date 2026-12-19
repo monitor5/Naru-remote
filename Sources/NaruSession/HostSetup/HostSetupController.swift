@@ -1,4 +1,4 @@
-// Host setup runtime, app side (build/handoff/hostsetup-runtime.md): one per session window.
+// Host setup runtime, app side (docs/handoff/hostsetup-runtime.md): one per session window.
 //  - presents the optimizer's flow view (HostTuningUI.makeView, NaruLibraryUI) in a panel attached
 //    to the primary session window — a child panel, not a sheet, so the remote screen stays
 //    clickable for the Windows permission prompt;

@@ -1,1 +1,1 @@
-../../../../../Sources/NaruSession/SessionChrome/SessionChromeController.swift
+../../../../../Sources/NaruSession/Window/Chrome/SessionChromeController.swift

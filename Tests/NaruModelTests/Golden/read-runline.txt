@@ -1,0 +1,1 @@
+cmd /c type \\tsclient\Naru-Setup\q.ps1 | powershell -NoProfile -Command - > \\tsclient\Naru-Setup\q.out 2>&1

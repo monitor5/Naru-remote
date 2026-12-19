@@ -1,5 +1,5 @@
 #!/bin/bash
-# Renderer track on the real Windows host (build/winhost/README.md rules): one LOCK hold, no
+# Renderer track on the real Windows host (Tools/winhost/README.md rules): one LOCK hold, no
 # settings changes, input only to open our own self-closing console via Win+R.
 #  1. naru-remote (headless) opens a scrolling console that closes itself after ~100 s, then quits;
 #  2. RenderHarness (real session window, small, dimmed, bottom-right, never activated) reconnects to
@@ -7,7 +7,7 @@
 #     presentation off / auto on the 120 Hz and 60 Hz panels, with exactness readback;
 #  3. the same with the CPU post-decode path (FREERDP_H264_METAL=0).
 set -uo pipefail
-R="$(cd "$(dirname "$0")/../.." && pwd)"; W="$R/build/winhost"; OUT="$R/build/perf/render"
+R="$(cd "$(dirname "$0")/../.." && pwd)"; W="$R/Tools/winhost"; OUT="$R/build/perf/render"
 LOCK="$W/LOCK"; FIFO="$OUT/winhost.fifo"; mkdir -p "$OUT"
 source "$W/winhost.env"
 until mkdir "$LOCK" 2>/dev/null; do

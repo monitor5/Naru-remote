@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Frame-acknowledgement matrix (build/handoff/frame-ack.md). No sudo: naru-bench (built from the
+"""Frame-acknowledgement matrix (docs/handoff/frame-ack.md). No sudo: naru-bench (built from the
 facade with naru_frameack.c) -> build/research-engine/relay2.py (used in place, unmodified) ->
 scripts/test-gfx-server.sh. Policies are selected with NARU_FRAMEACK=<off|ack|early|suspend|auto>.
 

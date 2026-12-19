@@ -10,16 +10,6 @@ Frameworks/FreeRDP.xcframework/
 
 # build/ holds 10 GB of build trees; only notes, host tools and test-harness sources are kept
 build/*
-!build/handoff/
-build/handoff/**
-!build/handoff/**/
-!build/handoff/**/*.md
-!build/winhost/
-build/winhost/**
-!build/winhost/**/
-!build/winhost/**/*.sh
-!build/winhost/**/*.py
-!build/winhost/**/*.md
 !build/perf/
 build/perf/**
 !build/perf/**/
@@ -129,9 +119,6 @@ build/redir-tests/**
 
 # never: host credentials, captures of the real desktop, run logs, nested build trees
 *.env
-build/winhost/plans/
-build/winhost/share/
-build/winhost/setup-share/
 build/**/logs/
 build/**/out/
 build/**/.build*/
@@ -141,3 +128,16 @@ build/**/*-build/
 build/**/*-src/
 build/**/vendor/
 build/**/work/
+
+# real-host tools: scripts and README only — never credentials, captures of the desktop, logs, plans
+Tools/winhost/*
+!Tools/winhost/README.md
+!Tools/winhost/*.sh
+!Tools/winhost/*.py
+
+# notes: markdown only (run logs and screenshots stay local)
+docs/handoff/*
+!docs/handoff/*.md
+
+# test data
+!Tests/**

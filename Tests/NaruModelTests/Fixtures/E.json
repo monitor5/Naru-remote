@@ -1,0 +1,218 @@
+{
+ "schema": 1,
+ "practice": false,
+ "now": "2026-12-17T10:44:50.1234567Z",
+ "lastBoot": "2026-12-16T23:10:00.0000000Z",
+ "os": {
+  "edition": "Professional",
+  "product": "Windows 10 Pro",
+  "display": "25H2",
+  "build": "26300",
+  "ubr": 10251,
+  "installation": "Client"
+ },
+ "computer": {
+  "name": "CORP-E",
+  "partOfDomain": true,
+  "domain": "corp.example.com",
+  "memory": 34359738368,
+  "pcSystemType": 1
+ },
+ "join": {
+  "AzureAdJoined": false,
+  "EnterpriseJoined": false,
+  "DomainJoined": false
+ },
+ "mdm": {
+  "providers": [
+   "MS DM Server"
+  ]
+ },
+ "user": {
+  "name": "DAUSE-PC\\user",
+  "elevated": false,
+  "adminMember": true
+ },
+ "cpus": [
+  {
+   "name": "AMD Ryzen 7 8845HS w/ Radeon 780M Graphics",
+   "cores": 8,
+   "threads": 16
+  }
+ ],
+ "gpus": [
+  {
+   "name": "Microsoft Remote Display Adapter",
+   "vendor": "Microsoft",
+   "driver": "10.0.26100.10068",
+   "pnp": "SWD\\REMOTEDISPLAYENUM\\RDPIDD_INDIRECTDISPLAY"
+  },
+  {
+   "name": "AMD Radeon 780M Graphics",
+   "vendor": "Advanced Micro Devices, Inc.",
+   "driver": "32.0.32015.7029",
+   "pnp": "PCI\\VEN_1002&DEV_15BF"
+  }
+ ],
+ "battery": {
+  "present": false,
+  "onBattery": false
+ },
+ "events": [
+  {
+   "id": 170,
+   "time": "2026-12-17T10:44:46.6460000Z",
+   "props": [
+    "1",
+    "AMDh264Encoder",
+    "DAUSE-PC"
+   ]
+  },
+  {
+   "id": 162,
+   "time": "2026-12-17T10:44:45.9450000Z",
+   "props": [
+    "657153",
+    "2",
+    "1",
+    "2048",
+    "DAUSE-PC"
+   ]
+  }
+ ],
+ "firewall": [
+  {
+   "name": "RemoteDesktop-UserMode-In-UDP",
+   "display": "Remote Desktop - User Mode (UDP-In)",
+   "enabled": true,
+   "action": "Allow",
+   "profile": "Any"
+  }
+ ],
+ "practiceRoot": false,
+ "values": [
+  {
+   "id": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\bEnumerateHWBeforeSW",
+   "exists": true,
+   "kind": "DWord",
+   "data": 1
+  },
+  {
+   "id": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\AVCHardwareEncodePreferred",
+   "exists": true,
+   "kind": "DWord",
+   "data": 1
+  },
+  {
+   "id": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\AVC444ModePreferred",
+   "exists": true,
+   "kind": "DWord",
+   "data": 1
+  },
+  {
+   "id": "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server\\WinStations\\DWMFRAMEINTERVAL",
+   "exists": true,
+   "kind": "DWord",
+   "data": 15
+  },
+  {
+   "id": "HKLM\\System\\CurrentControlSet\\Control\\Terminal Server\\AllowReverseConnectGraphicsCaps",
+   "exists": false
+  },
+  {
+   "id": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\HEVCModePreferred",
+   "exists": false
+  },
+  {
+   "id": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\SelectTransport",
+   "exists": false
+  },
+  {
+   "id": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\MaxCompressionLevel",
+   "exists": true,
+   "kind": "DWord",
+   "data": 3
+  },
+  {
+   "id": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\ImageQuality",
+   "exists": true,
+   "kind": "DWord",
+   "data": 4
+  },
+  {
+   "id": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\GraphicsProfile",
+   "exists": true,
+   "kind": "DWord",
+   "data": 3
+  },
+  {
+   "id": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\VisualExperiencePolicy",
+   "exists": true,
+   "kind": "DWord",
+   "data": 1
+  },
+  {
+   "id": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\VGOptimization_CaptureFrameRate",
+   "exists": true,
+   "kind": "DWord",
+   "data": 1
+  },
+  {
+   "id": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\VGOptimization_CompressionRatio",
+   "exists": true,
+   "kind": "DWord",
+   "data": 2
+  },
+  {
+   "id": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\fEnableVirtualizedGraphics",
+   "exists": true,
+   "kind": "DWord",
+   "data": 1
+  },
+  {
+   "id": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\fEnableWddmDriver",
+   "exists": true,
+   "kind": "DWord",
+   "data": 0
+  },
+  {
+   "id": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\HEVCHardwareEncodePreferred",
+   "exists": false
+  },
+  {
+   "id": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\Client\\fClientDisableUDP",
+   "exists": false
+  },
+  {
+   "id": "HKLM\\System\\CurrentControlSet\\Control\\Terminal Server\\fDenyTSConnections",
+   "exists": true,
+   "kind": "DWord",
+   "data": 0
+  },
+  {
+   "id": "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server\\WinStations\\RDP-Tcp\\PortNumber",
+   "exists": true,
+   "kind": "DWord",
+   "data": 3389
+  },
+  {
+   "id": "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\EnableLUA",
+   "exists": true,
+   "kind": "DWord",
+   "data": 1
+  },
+  {
+   "id": "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\ConsentPromptBehaviorAdmin",
+   "exists": true,
+   "kind": "DWord",
+   "data": 5
+  },
+  {
+   "id": "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\PromptOnSecureDesktop",
+   "exists": true,
+   "kind": "DWord",
+   "data": 1
+  }
+ ],
+ "errors": []
+}

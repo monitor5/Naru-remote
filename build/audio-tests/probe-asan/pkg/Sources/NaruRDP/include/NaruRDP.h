@@ -252,7 +252,7 @@ extern "C"
 	/* What the engine really negotiated / is doing, for a HUD. Strings are NUL terminated
 	 * UTF-8; an empty string means "not known". Refreshed on the protocol thread about twice a
 	 * second (and once right after connecting), so values lag by up to ~0.5 s. Rates are over
-	 * the last refresh interval. See build/handoff/engine.md for where each value comes from. */
+	 * the last refresh interval. See docs/handoff/engine.md for where each value comes from. */
 	typedef struct
 	{
 		/* "TCP", "UDP + TCP" (graphics measured to arrive over the UDP tunnel), "TCP + UDP
@@ -307,7 +307,7 @@ extern "C"
 	 * from any thread. */
 	bool naru_session_get_stats(naru_session* session, naru_stats* out);
 
-	/* ---- monitors ---- (multi-monitor; naru_monitors.c, build/handoff/multimon.md §4) -- */
+	/* ---- monitors ---- (multi-monitor; naru_monitors.c, docs/handoff/multimon.md §4) -- */
 
 	/* A remote desktop spanning several remote monitors. Coordinates are remote desktop
 	 * pixels with the primary's top-left at (0,0), y down; other monitors may be negative.

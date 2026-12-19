@@ -38,7 +38,7 @@ negotiated.
   if 4:4:4 is unavailable (upstream creates every HEVC context with `hevc444 = TRUE`, so a decoder
   without 4:4:4 would otherwise lose 4:2:0 too).
 
-Verification (details and numbers: `build/handoff/hevc.md`): upstream `TestFreeRDPCodecH264`
+Verification (details and numbers: `docs/handoff/hevc.md`): upstream `TestFreeRDPCodecH264`
 passes including `testDecodeHEVC` / `testDecodeHEVC444` (skipped on unpatched 3.34.2); a
 VTCompressionSession-based harness drives real HEVC streams through `freerdp_hevc_*` exactly as
 `gdi/gfx.c` does (natural-content PSNR 47-49 dB at 640x360..4K, colour patches within 2 levels); edge cases, 2x3000 fuzzed
@@ -50,11 +50,11 @@ with HEVC and the staged engine decoded it in hardware.
 
 Read-only accessors for the stats HUD (`FREERDP_HAVE_CONNECTION_INFO`): negotiated TLS version,
 gateway transport kind, RDP-UDP version, multitransport tunnel byte counters
-(`build/handoff/engine.md`).
+(`docs/handoff/engine.md`).
 
 ## 0004-client-decode-performance.patch (client engine, on top of 0001 + 0003)
 
-Client graphics performance for full-screen H.264 (details, numbers: `build/handoff/perf.md`).
+Client graphics performance for full-screen H.264 (details, numbers: `docs/handoff/perf.md`).
 
 - `libfreerdp/codec/yuv.c`: the decoder's YUV->RGB and AVC444 combine work is cut into bands of
   64 full-width rows (multiple of 16: same chroma/aux-block alignment as the whole rectangle) and
@@ -83,7 +83,7 @@ Client graphics performance for full-screen H.264 (details, numbers: `build/hand
 ## 0005-drive-redirection-macos.patch (client engine, independent of 0001-0004, 0006)
 
 Drive (shared folder) redirection on macOS; found with a hand-written rdpdr test server
-(`build/redir-tests/`, results and decisions: `build/handoff/redirection.md`).
+(`build/redir-tests/`, results and decisions: `docs/handoff/redirection.md`).
 
 - `channels/drive/client/drive_file.c`:
   - names sent to the server are NFC (Finder stores NFD; Windows would show separate jamo);
@@ -130,7 +130,7 @@ Drive (shared folder) redirection on macOS; found with a hand-written rdpdr test
 
 USB device redirection (MS-RDPEUSB, channel `urbdrc`, built with `WITH_URBDRC=ON` in
 build-freerdp.sh). Only `channels/urbdrc/client/**`; inert when the channel is not built.
-Details and measurements: `build/handoff/usb.md`.
+Details and measurements: `docs/handoff/usb.md`.
 
 - `libusb/libusb_dl.c` + CMake option `URBDRC_LIBUSB_DLOPEN`: libusb is not linked; every libusb
   function urbdrc uses forwards to `libusb-1.0.0.dylib` dlopen()ed on first use
@@ -170,7 +170,7 @@ VideoToolbox H.264 encoder. Not part of the engine; not matched by `patches/NNNN
 
 On top of 0001: a VideoToolbox HEVC Main 4:2:0 *encoder*, so a locally built shadow server
 (`WITH_GFX_AZURE=ON`, `/gfx-hevc:i420`) can send RDPGFX HEVC for end-to-end tests. Marked
-`Naru-Scope: test-server`; never part of the engine. How it was used: `build/handoff/hevc.md`.
+`Naru-Scope: test-server`; never part of the engine. How it was used: `docs/handoff/hevc.md`.
 
 ## Image scaling (no FreeRDP patch needed)
 
@@ -188,7 +188,7 @@ monitors written (upstream computed it from the unclamped count: a layout above 
 out with an over-long header, which the FreeRDP server rejects). Layouts within the limit are
 byte-identical. Naru's facade also fits layouts to the caps itself (keeping the primary and
 contiguity), so Naru never triggers the bug; the patch is defence in depth. Staged build:
-`build/xcframework-mm/FreeRDP.xcframework` (0001, 0003–0007). See build/handoff/multimon.md §13.
+`build/xcframework-mm/FreeRDP.xcframework` (0001, 0003–0007). See docs/handoff/multimon.md §13.
 
 ## testbench/0003-shadow-multimon.patch (test server only)
 
@@ -201,7 +201,7 @@ testbench 0001 + 0002; launcher `build/multimon-tests/engine/mm-server.sh`.
 
 Compressed sound without FFmpeg / fdk-aac / faad2: AAC-LC decode and encode with Apple's
 AudioToolbox (`AudioConverter`) in FreeRDP's dsp layer. Details, measurements and the real-host
-format list: `build/handoff/audio.md`.
+format list: `docs/handoff/audio.md`.
 
 - `libfreerdp/codec/dsp_audiotoolbox.c/.h` (new), selected by the cmake option
   `WITH_AUDIOTOOLBOX_DSP` (`cmake/ConfigOptions.cmake`, default ON on Apple unless FFmpeg dsp or
@@ -229,7 +229,7 @@ real Windows 11 host: AAC 96 kbit/s negotiated and decoded. Staged build:
 ## 0011-videotoolbox-colour-metadata.patch (client engine, on top of 0001 + 0004)
 
 Colour description of H.264/HEVC streams and HDR / wide-gamut HEVC shown as accurate sRGB
-(details, decision table, measurements, renderer spec: `build/handoff/hdr.md` §3, §6).
+(details, decision table, measurements, renderer spec: `docs/handoff/hdr.md` §3, §6).
 
 - `libfreerdp/codec/h264_videotoolbox.m`: reads bit depth, range, primaries, transfer and matrix from the format description
   (SPS VUI) into `H264_CONTEXT.colour` and picks a path: every H.264 stream and every 8-bit SDR HEVC stream keeps the
@@ -259,13 +259,13 @@ Progressive / RemoteFX tile decode without WinPR's shared pool lock (same diseas
 - `libfreerdp/codec/rfx_decode.c`: per-tile scratch buffers on the stack instead of the synchronised
   `BufferPool` (four lock round trips per tile — the next contention point).
 
-Verification (build/handoff/perf2.md §1): `scripts/bench/decbench/tilebench.c` — output bit-identical to the
+Verification (docs/handoff/perf2.md §1): `scripts/bench/decbench/tilebench.c` — output bit-identical to the
 unpatched engine (threaded and single-threaded) for Progressive and RFX, full-motion and small updates,
 1080p/1440p/4K; ASan clean. Decode wall time per 1080p frame: Progressive 14.4 -> 4.5 ms, RFX 22.6 -> 5.4 ms.
 
 ## 0015-codec-decode-errors.patch (client engine, on top of 0001 + 0004 + 0011)
 
-Video decode failures made visible (build/handoff/codec-verification.md).
+Video decode failures made visible (docs/handoff/codec-verification.md).
 - `libfreerdp/gdi/gfx.c`, `include/freerdp/gdi/gdi.h`: every RDPGFX video command whose decode failed
   (AVC420, AVC444/v2, HEVC420/444, AV1, AV2 — the "ignoring update" paths) increments
   `rdpGdi.codecDecodeErrors` and records `lastDecodeErrorCodecId` (macro `FREERDP_GDI_HAVE_DECODE_ERRORS`).

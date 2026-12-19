@@ -1,6 +1,6 @@
 // Bridge between the multi-monitor geometry (RemoteLayout) and the NaruRDP monitor API
 // (naru_session_set_monitors / naru_session_set_monitor_layout / naru_monitor_report).
-// See build/handoff/multimon.md §4 and §8 (2b).
+// See docs/handoff/multimon.md §4 and §8 (2b).
 //
 // The value types and conversions are pure Swift (no NaruRDP) so they build in the geometry
 // test package (build/multimon-tests/geom); the C calls are in the `canImport(NaruRDP)` part.

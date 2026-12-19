@@ -1,1 +1,1 @@
-../../../optimizer-tests/Tests/HostTuningTests/SimHost.swift
+../../../../Tests/NaruModelTests/SimHost.swift

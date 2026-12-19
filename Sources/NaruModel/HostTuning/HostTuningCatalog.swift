@@ -1,7 +1,7 @@
 import Foundation
 
 // The catalog: every remote-PC setting the optimizer reads, and the few it may write.
-// Semantics were checked against primary sources on 2026-12-17 (build/handoff/optimizer.md §Catalog;
+// Semantics were checked against primary sources on 2026-12-17 (docs/handoff/optimizer.md §Catalog;
 // raw notes: TerminalServer.admx/.adml transcription, Microsoft Learn, KB 2885213, FreeRDP #13833).
 // A value whose meaning or effect on a current Windows 10/11 host is not confirmed is in
 // `displayOnly`: read and shown with the reason, never written.
@@ -126,8 +126,8 @@ extension HostTuning {
                                     "https://learn.microsoft.com/en-us/windows/whats-new/removed-features")
         static let ports = Source("Ports used by Remote Desktop Services",
                                   "https://learn.microsoft.com/en-us/troubleshoot/windows-server/remote/ports-used-by-rds")
-        static let measured = Source("Measured on the user's Windows 11 26300 host (build/winhost/README.md)",
-                                     "file:build/winhost/README.md")
+        static let measured = Source("Measured on the user's Windows 11 26300 host (Tools/winhost/README.md)",
+                                     "file:Tools/winhost/README.md")
     }
 
     static func policy(_ name: String) -> ValueRef { ValueRef(.hklm, Keys.policy, name) }

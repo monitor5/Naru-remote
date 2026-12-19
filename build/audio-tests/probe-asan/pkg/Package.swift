@@ -18,7 +18,7 @@ let package = Package(
             dependencies: ["FreeRDP"],
             path: "Sources/NaruRDP",
             cSettings: [
-                .unsafeFlags(["-Wno-deprecated-declarations", "-fobjc-arc"]),
+                .headerSearchPath("session"), .headerSearchPath("input"), .headerSearchPath("graphics"), .headerSearchPath("clipboard"), .headerSearchPath("channels"), .unsafeFlags(["-Wno-deprecated-declarations", "-fobjc-arc"]),
             ],
             linkerSettings: [
                 .linkedLibrary("z"),
@@ -74,14 +74,14 @@ let package = Package(
         .executableTarget(
             name: "naru-probe",
             dependencies: ["NaruRDP", "NaruModel"],
-            path: "Sources/naru-probe"
+            path: "Tools/naru-probe"
         ),
 
         // Test tool: one headless session driven by commands from a FIFO (real-host checks).
         .executableTarget(
             name: "naru-remote",
             dependencies: ["NaruRDP"],
-            path: "Sources/naru-remote"
+            path: "Tools/naru-remote"
         ),
     ]
 )
