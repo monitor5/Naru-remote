@@ -1460,31 +1460,10 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
         // inside that, same aspect; the view scales the rest.
         // `.nativeResolution` (default) keeps every pixel instead: the size is never capped, and
         // crossing the limit reconnects (applyResize) rather than resizing an H.264 session live.
-        if d.sizing == .followWindow, d.largeDesktopPolicy == .preferH264, !hevcSession { (w, h) = Self.fitCodecLimits(width: w, height: h) }
+        if d.sizing == .followWindow, d.largeDesktopPolicy == .preferH264, !hevcSession { (w, h) = MultiMonitorLayout.fitCodecLimits(width: w, height: h) }
         w = min(8192, max(200, w)) & ~1
         h = min(8192, max(200, h))
         return RemoteDisplay(width: w, height: h, desktopScale: desktopScale, deviceScale: deviceScale)
-    }
-
-    static let maxCodecWidth = 4096
-    /// H.264 level 5.1/5.2 MaxFS, in 16×16 macroblocks (≈ 4096×2304).
-    static let maxCodecMacroblocks = 36_864
-
-    /// Largest size with (about) the same aspect whose H.264 frame fits: width ≤ 4096 and
-    /// ⌈w/16⌉·⌈h/16⌉ ≤ 36 864 macroblocks.
-    static func fitCodecLimits(width w: Int, height h: Int) -> (Int, Int) {
-        func fits(_ w: Int, _ h: Int) -> Bool {
-            w <= maxCodecWidth && ((w + 15) / 16) * ((h + 15) / 16) <= maxCodecMacroblocks
-        }
-        guard w > 0, h > 0, !fits(w, h) else { return (w, h) }
-        var f = min(Double(maxCodecWidth) / Double(w),
-                    (Double(maxCodecMacroblocks * 256) / Double(w * h)).squareRoot())
-        var (cw, ch) = (Int(Double(w) * f) & ~1, Int(Double(h) * f))
-        while !fits(cw, ch) {
-            f *= 0.995
-            (cw, ch) = (Int(Double(w) * f) & ~1, Int(Double(h) * f))
-        }
-        return (cw, ch)
     }
 
     // MARK: - adaptive Retina
