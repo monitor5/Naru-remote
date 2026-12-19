@@ -35,7 +35,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
     /// The session id (`ActiveSession.id`).
     let id = UUID()
     private(set) var profile: ConnectionProfile
-    private(set) var phase: SessionPhase = .connecting
+    var phase: SessionPhase { phaseMachine.phase }
 
     var onPhaseChange: ((SessionWindowController) -> Void)?
     var onClose: ((SessionWindowController) -> Void)?
@@ -88,25 +88,15 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
     private var preflightTask: Task<Void, Never>?
     private var reenterFullScreenOnDeminiaturize = false
 
-    // Steady presentation while the link flaps (no dim on/off, no title/bar flicker).
-    /// Times auto-reconnects started (last 30 s).
-    private var reconnectStarts: [CFTimeInterval] = []
+    // Steady presentation while the link flaps (no dim on/off, no title/bar flicker): the
+    // phase, reconnect history, quiet connects and hold times are ConnectionPhaseMachine's.
+    private var phaseMachine = ConnectionPhaseMachine()
     /// The engine says connected but the overlay is kept until the first new frame is on
     /// screen, and (unstable link) until the connection has lasted `stableAfter` seconds.
     private var revealTimer: Timer?
-    private static let unstableWindow: CFTimeInterval = 30
-    private static let stableAfter: CFTimeInterval = 10
-    private static let reconnectHold: CFTimeInterval = 2.5
-    private static let firstFrameTimeout: CFTimeInterval = 3
-    private var isUnstable: Bool {
-        let now = CACurrentMediaTime()
-        return reconnectStarts.filter { now - $0 < Self.unstableWindow }.count >= 2
-    }
 
     private var session: RDPSession?
     private var state: SessionState = .idle
-    private var hasConnectedOnce = false
-    private var lastStatus = ""
     private var isClosing = false
     /// liveness: automatic fresh-session retries after a network failure (reset on connect)
     private var networkRetry = NetworkRetryPolicy()
@@ -134,9 +124,6 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
     private var h264Session: Bool { displayMode.h264Session }
     /// Codec failure fallback (noteVideoCodec, codec-verification.md).
     private var codecRecovery = CodecRecoveryPolicy()
-    /// The next connect is a deliberate display-mode reconnect: no overlay, no phase change,
-    /// the last frame stays on screen.
-    private var quietConnect = false
 
     // Multi-monitor (multimon.md §8 B5): this window shows the remote primary monitor, one
     // MonitorWindowController per other monitor.
@@ -734,14 +721,14 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
         // delay, the views go back to SDR (the server may send SDR now)
         if hdrStream { rdpSession(s, hdrStream: false) }
         state = .connecting
-        lastStatus = ""
+        let announce = phaseMachine.connectStarted()
         lastRequested = nil
         resizeReadyAt = nil
         revealTimer?.invalidate()
         serverIsSingle = false
         layoutTimeout?.invalidate()
         collapseTimer?.invalidate()
-        if !quietConnect {
+        if announce {
             setPhase(.connecting)
             setOverlay(.connecting(host: profile.address))
         }
@@ -759,7 +746,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
         if let error = s.start(display: display, layout: layout, username: username, domain: domain, password: password,
                                gatewayPassword: gatewayPassword) {
             hdrSessionStartFailed()
-            quietConnect = false
+            phaseMachine.connectFailed()
             s.close()
             session = nil
             state = .disconnected
@@ -839,7 +826,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
     // MARK: - phases / overlay
 
     private func setPhase(_ p: SessionPhase) {
-        phase = p
+        phaseMachine.enter(p)
         updateTitle()
         switch p {
         case .connecting: chrome.model.phase = .connecting
@@ -932,7 +919,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
         hostSetup.sessionStateChanged(newState)
         switch newState {
         case .idle, .connecting:
-            if !quietConnect { setPhase(.connecting) }
+            if phaseMachine.announcesConnecting { setPhase(.connecting) }
         case .connected:
             if phase == .reconnecting {
                 // An auto-reconnect announces the current size / layout (engine): that decides
@@ -942,14 +929,12 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
             }
             didConnect()
         case .reconnecting:
-            quietConnect = false
+            phaseMachine.autoReconnectStarted(now: CACurrentMediaTime())
             desktopView.focusLost()
             sessionFocused = false
             resizeReadyAt = nil
             canResizeTimer?.invalidate()
             revealTimer?.invalidate()
-            reconnectStarts.append(CACurrentMediaTime())
-            reconnectStarts.removeAll { CACurrentMediaTime() - $0 > Self.unstableWindow }
             // Same card, content updated in place; the last frame stays visible underneath.
             setOverlay(.reconnecting(status: reconnectStatusText()))
             if phase != .reconnecting { setPhase(.reconnecting) }
@@ -960,21 +945,12 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
 
     private func didConnect() {
         networkRetry.reset() // liveness
-        // The overlay (and the phase shown in the title, tab and bar) changes only once the new
-        // connection's first frame is on screen — and, while the link keeps dropping right after
-        // reconnecting, only once it has lasted `stableAfter` s. So a flapping link shows one
-        // steady "reconnecting" card instead of the dim switching on and off.
-        // After an automatic reconnect the card also stays `reconnectHold` s, so a link that
-        // drops again right away (the engine backs off 2/4/8 s) never toggles the dim at all.
-        let unstable = isUnstable
-        let afterReconnect = phase == .reconnecting
-        let quiet = quietConnect
-        quietConnect = false
-        if unstable, !quiet { setOverlay(.reconnecting(status: L10n.unstableReconnecting)) }
-        // A display-mode reconnect is a new connection by choice: no hold, no "unstable".
-        waitThenPresentConnected(holdFor: quiet ? 0 : unstable ? Self.stableAfter : (afterReconnect ? Self.reconnectHold : 0))
-        if !hasConnectedOnce {
-            hasConnectedOnce = true
+        // The overlay and the phase change only once the new connection's first frame is on
+        // screen, after the hold the phase machine computes (ConnectionPhaseMachine.connected).
+        let plan = phaseMachine.connected(now: CACurrentMediaTime())
+        if plan.showUnstableCard { setOverlay(.reconnecting(status: L10n.unstableReconnecting)) }
+        waitThenPresentConnected(holdFor: plan.holdFor)
+        if plan.firstConnect {
             SessionHub.shared.sessionDidConnect?(profile.id)
         }
         let saves = pendingSaves
@@ -1021,7 +997,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
                     updateSeenAtPresented = snap.presentedFrames
                 }
                 let framePresented = updateSeenAtPresented.map { snap.presentedFrames > $0 } ?? false
-                if (framePresented || elapsed >= Self.firstFrameTimeout) && elapsed >= holdFor { present() }
+                if ConnectionPhaseMachine.shouldReveal(framePresented: framePresented, elapsed: elapsed, holdFor: holdFor) { present() }
             }
         }
         revealTimer?.tolerance = 0.01
@@ -1029,24 +1005,26 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
 
     /// The reconnecting card's text: the engine's status, translated where it is known.
     private func reconnectStatusText() -> String {
-        if let seconds = DisconnectPolicy.stormRetrySeconds(lastStatus) { return L10n.unstableRetry(seconds) }
-        if isUnstable { return L10n.unstableReconnecting }
-        return Self.livenessStatusText(lastStatus) ?? lastStatus
+        switch phaseMachine.reconnectStatus(now: CACurrentMediaTime()) {
+        case .stormRetry(let seconds): return L10n.unstableRetry(seconds)
+        case .unstable: return L10n.unstableReconnecting
+        case .liveness(let l): return Self.livenessText(l)
+        case .engine(let status): return status
+        }
     }
 
-    /// The engine's reconnect statuses (naru_liveness.c), localized; nil for other texts.
-    static func livenessStatusText(_ status: String) -> String? {
-        switch DisconnectPolicy.livenessStatus(status) {
+    /// The engine's reconnect statuses (naru_liveness.c), localized.
+    static func livenessText(_ status: DisconnectPolicy.LivenessStatus) -> String {
+        switch status {
         case .waitingForNetwork: return L10n.waitingForNetwork
         case .attempt(let n): return L10n.reconnectAttempt(n)
         case .nextAttempt(let seconds): return L10n.reconnectNextAttempt(seconds)
-        case nil: return nil
         }
     }
 
     private func didDisconnect(_ reason: DisconnectReason?) {
         revealTimer?.invalidate()
-        quietConnect = false
+        phaseMachine.disconnected()
         desktopView.focusLost()
         sessionFocused = false
         allViews.forEach { $0.resetInputState() }
@@ -1117,7 +1095,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
 
     func rdpSession(_ s: RDPSession, status: String) {
         guard s === session else { return }
-        lastStatus = status
+        phaseMachine.statusChanged(status)
         if case .reconnecting = overlayTarget {
             setOverlay(.reconnecting(status: reconnectStatusText()))
         }
@@ -1267,7 +1245,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
     }
 
     private func describe(_ reason: DisconnectReason?) -> ReasonText {
-        let kind = DisconnectPolicy.kind(reason, hasConnectedOnce: hasConnectedOnce)
+        let kind = DisconnectPolicy.kind(reason, hasConnectedOnce: phaseMachine.hasConnectedOnce)
         let detail = DisconnectPolicy.detail(reason).map(L10n.technicalDetail) ?? ""
         let (title, message) = Self.reasonStrings(kind, address: profile.address)
         return ReasonText(title: title, message: message, detail: detail, isAuthFailure: kind.isAuthFailure)
@@ -1822,7 +1800,7 @@ extension SessionWindowController {
         noticeModel.post(notice, symbol: symbol, duration: 3)
         desktopView.focusLost()
         sessionFocused = false
-        quietConnect = true
+        phaseMachine.quietReconnectRequested()
         s.close()
         session = nil
         connect()
@@ -1835,7 +1813,7 @@ extension SessionWindowController {
         guard !isClosing, let s = session else { return }
         desktopView.focusLost()
         sessionFocused = false
-        quietConnect = true
+        phaseMachine.quietReconnectRequested()
         s.close()
         session = nil
         connect()
