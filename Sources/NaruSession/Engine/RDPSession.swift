@@ -2,6 +2,7 @@ import Foundation
 import QuartzCore
 import NaruCore
 import NaruEngine
+import NaruRender
 import os
 
 // MARK: - Values handed to the UI

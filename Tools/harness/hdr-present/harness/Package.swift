@@ -17,10 +17,11 @@ let package = Package(
                 linkerSettings: ["z","cups"].map { .linkedLibrary($0) } + fw.map { .linkedFramework($0) }),
         .target(name: "NaruCore", path: "Sources/NaruCore"),
         .target(name: "NaruHostTuning", dependencies: ["NaruCore"], path: "Sources/NaruHostTuning"),
-        .target(name: "NaruSession", dependencies: ["NaruEngine", "NaruCore", "NaruHostTuning"], path: "Sources/NaruSession"),
+        .target(name: "NaruRender", dependencies: ["NaruCore"], path: "Sources/NaruRender"),
+        .target(name: "NaruSession", dependencies: ["NaruEngine", "NaruCore", "NaruRender", "NaruHostTuning"], path: "Sources/NaruSession"),
         .target(name: "HDRFeed", dependencies: ["NaruEngine", "FreeRDP"], path: "Sources/HDRFeed",
                 cSettings: [.unsafeFlags(["-Wno-deprecated-declarations", "-I", here + "/Sources/NaruEngine/include"]
                     + ["session", "input", "graphics", "clipboard", "channels"].flatMap { ["-I", here + "/Sources/NaruEngine/" + $0] })]),
-        .executableTarget(name: "HDRPresent", dependencies: ["NaruSession", "NaruCore", "NaruEngine", "HDRFeed"], path: "Sources/HDRPresent"),
+        .executableTarget(name: "HDRPresent", dependencies: ["NaruSession", "NaruRender", "NaruCore", "NaruEngine", "HDRFeed"], path: "Sources/HDRPresent"),
     ]
 )

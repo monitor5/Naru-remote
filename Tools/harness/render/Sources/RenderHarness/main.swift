@@ -11,6 +11,7 @@ import AppKit
 import Metal
 import NaruCore
 import NaruEngine
+@testable import NaruRender
 @testable import NaruSession
 
 setvbuf(stdout, nil, _IOLBF, 0)

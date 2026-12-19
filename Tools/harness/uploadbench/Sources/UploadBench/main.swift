@@ -6,6 +6,7 @@ import Metal
 import QuartzCore
 import NaruCore
 import NaruEngine
+@testable import NaruRender
 @testable import NaruSession
 
 func threadCPU() -> Double {

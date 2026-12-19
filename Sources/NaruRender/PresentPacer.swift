@@ -10,7 +10,8 @@ import QuartzCore
 /// refreshes of latency for as long as frames keep coming every refresh. The pacer refuses a
 /// second commit per window, and when two presented frames in a row reach the glass later than
 /// their window predicts, leaves one window empty so the queue drains.
-final class PresentPacer: @unchecked Sendable {
+public final class PresentPacer: @unchecked Sendable {
+    public init() {}
     private let lock = NSLock()
     private var lastVsync: CFTimeInterval = 0
     private var refresh: CFTimeInterval = 1.0 / 60
@@ -20,10 +21,10 @@ final class PresentPacer: @unchecked Sendable {
     private var drainPending = false
     private(set) var drains = 0
     /// Latch deadline ahead of the vsync (measured 0.7–1.2 ms; conservative).
-    static let latchMargin: CFTimeInterval = 0.0015
-    static let debug = ProcessInfo.processInfo.environment["NARU_PRESENT_DEBUG"] == "1"
+    public static let latchMargin: CFTimeInterval = 0.0015
+    public static let debug = ProcessInfo.processInfo.environment["NARU_PRESENT_DEBUG"] == "1"
 
-    func noteVsync(_ t: CFTimeInterval, refresh r: CFTimeInterval) {
+    public func noteVsync(_ t: CFTimeInterval, refresh r: CFTimeInterval) {
         lock.lock(); defer { lock.unlock() }
         lastVsync = t
         if r > 0.002 && r < 0.05 { refresh = r }
@@ -34,7 +35,7 @@ final class PresentPacer: @unchecked Sendable {
         return base + ((t - base) / refresh).rounded(.down) * refresh
     }
 
-    func mayCommit(now: CFTimeInterval) -> Bool {
+    public func mayCommit(now: CFTimeInterval) -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard lastVsync > 0 else { return true }
         if now < skipUntil { return false }
@@ -50,19 +51,19 @@ final class PresentPacer: @unchecked Sendable {
         return true
     }
 
-    func noteCommit(_ t: CFTimeInterval) {
+    public func noteCommit(_ t: CFTimeInterval) {
         lock.lock(); lastCommit = max(lastCommit, t); lock.unlock()
     }
 
     /// Late latch: lead before the estimated latch deadline (adaptive, presented feedback).
     private(set) var lead: CFTimeInterval = 0.003
-    static let minLead: CFTimeInterval = 0.002, maxLead: CFTimeInterval = 0.010
+    public static let minLead: CFTimeInterval = 0.002, maxLead: CFTimeInterval = 0.010
     private var onTimeJIT = 0
     private(set) var jitLate = 0, jitCommits = 0
 
     /// When a late-latch commit should happen: just ahead of the deadline of the current
     /// window when it has no commit yet, else of the next one.
-    func lateLatchTime(now: CFTimeInterval) -> CFTimeInterval {
+    public func lateLatchTime(now: CFTimeInterval) -> CFTimeInterval {
         lock.lock(); defer { lock.unlock() }
         guard lastVsync > 0 else { return now }
         let ws = windowStartLocked(now)
@@ -72,7 +73,7 @@ final class PresentPacer: @unchecked Sendable {
     }
 
     /// Presented handler (any thread). `jit`: the commit was a late-latch one.
-    func feedback(jit: Bool) -> @Sendable (CFTimeInterval, CFTimeInterval) -> Void {
+    public func feedback(jit: Bool) -> @Sendable (CFTimeInterval, CFTimeInterval) -> Void {
         { [weak self] committed, presented in self?.presented(committed: committed, at: presented, jit: jit) }
     }
 

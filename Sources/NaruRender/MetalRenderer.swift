@@ -26,90 +26,90 @@ import QuartzCore
 /// new rectangles on the old texture. A desktop is kept as one texture pair, or — when its
 /// bounding box exceeds Metal's 16384-pixel limit or a quarter of it is dead area between
 /// monitors — as one texture pair per monitor ("regions").
-final class MetalRenderer: FrameSink, @unchecked Sendable {
-    let device: MTLDevice
-    let stats = FrameStats()
-    let signal = FrameSignal()
+public final class MetalRenderer: FrameSink, @unchecked Sendable {
+    public let device: MTLDevice
+    public let stats = FrameStats()
+    public let signal = FrameSignal()
 
     /// Diagnostics (renderer bench, HUD): called on a Metal thread twice per drawn frame: once
     /// with the GPU time of its draw in ms (presentedTime 0), once with its presentation time
     /// (gpuMs 0; presentedTime 0 if it was never shown). Set it before drawing starts.
-    var presentedHandler: (@Sendable (_ presentedTime: CFTimeInterval, _ gpuMs: Double) -> Void)?
+    public var presentedHandler: (@Sendable (_ presentedTime: CFTimeInterval, _ gpuMs: Double) -> Void)?
 
     /// Diagnostics (render harness): one call per presented drawable, on a Metal thread.
-    struct PresentTrace: Sendable {
+    public struct PresentTrace: Sendable {
         /// Interpolator sequence of the frame shown (0 without interpolator).
-        var seq: UInt64
+        public var seq: UInt64
         /// nil: a real frame; else the phase of a generated one.
-        var phase: Double?
+        public var phase: Double?
         /// When the interpolator planned it on glass (0 without interpolator).
-        var planned: CFTimeInterval
+        public var planned: CFTimeInterval
         /// The display link's target for the draw.
-        var target: CFTimeInterval
+        public var target: CFTimeInterval
         /// When it actually reached the glass (0: never shown).
-        var presented: CFTimeInterval
+        public var presented: CFTimeInterval
         /// Without interpolator: when the frame shown was published by `upload` (else 0; the
         /// interpolator's frames are matched by `seq` through `interpolatorFeedHook`).
-        var arrival: CFTimeInterval = 0
+        public var arrival: CFTimeInterval = 0
         // Stage timestamps (present-latency.md), all `CACurrentMediaTime()` / mach time:
         /// `draw` was entered (display link tick or arrival-driven draw).
-        var drawStart: CFTimeInterval = 0
+        public var drawStart: CFTimeInterval = 0
         /// The drawable was obtained (`nextDrawable` returned).
-        var gotDrawable: CFTimeInterval = 0
+        public var gotDrawable: CFTimeInterval = 0
         /// The command buffer was committed.
-        var committed: CFTimeInterval = 0
+        public var committed: CFTimeInterval = 0
         /// The command buffer was scheduled on the GPU (0: not observed).
-        var scheduled: CFTimeInterval = 0
+        public var scheduled: CFTimeInterval = 0
         /// GPU start / end of the draw's command buffer (0: not observed yet).
-        var gpuStart: CFTimeInterval = 0
-        var gpuEnd: CFTimeInterval = 0
+        public var gpuStart: CFTimeInterval = 0
+        public var gpuEnd: CFTimeInterval = 0
         /// The display link's `timestamp` (the vsync the tick belongs to; 0 for other draws).
-        var linkTimestamp: CFTimeInterval = 0
+        public var linkTimestamp: CFTimeInterval = 0
         /// This draw was started by a frame arriving, not by the display link.
-        var onArrival = false
+        public var onArrival = false
         // Upload stages of the frame shown (protocol thread; 0 unless `traceUploadStages`):
         /// `upload()` was entered (the engine's frame callback calls it synchronously).
-        var uploadStart: CFTimeInterval = 0
+        public var uploadStart: CFTimeInterval = 0
         /// The locks were held and the back buffer was free (after any in-flight wait): the copy
         /// started. The copy ends at `arrival`.
-        var copyStart: CFTimeInterval = 0
+        public var copyStart: CFTimeInterval = 0
         /// This draw was a late-latch (JIT) timer draw; `jitDue` is when the timer was due.
-        var jit = false
-        var jitDue: CFTimeInterval = 0
+        public var jit = false
+        public var jitDue: CFTimeInterval = 0
     }
-    var presentTrace: (@Sendable (PresentTrace) -> Void)?
+    public var presentTrace: (@Sendable (PresentTrace) -> Void)?
     /// Diagnostics (render harness): stamp `PresentTrace.uploadStart` / `copyStart` in `upload`.
     /// Off: no clock reads. Set once before the session starts.
     nonisolated(unsafe) static var traceUploadStages = false
     /// Diagnostics (render harness, main thread): called before commit with the texture a draw
     /// samples, so the harness can encode a readback into `commandBuffer`.
-    var drawSourceHook: ((_ texture: MTLTexture, _ seq: UInt64, _ phase: Double?, _ commandBuffer: MTLCommandBuffer) -> Void)?
+    public var drawSourceHook: ((_ texture: MTLTexture, _ seq: UInt64, _ phase: Double?, _ commandBuffer: MTLCommandBuffer) -> Void)?
     /// Diagnostics (render harness, protocol thread): a real frame was fed to the interpolator
     /// under sequence `seq` (`base` valid for the call only).
-    var interpolatorFeedHook: ((_ seq: UInt64, _ base: UnsafePointer<UInt8>, _ stride: Int, _ width: Int,
+    public var interpolatorFeedHook: ((_ seq: UInt64, _ base: UnsafePointer<UInt8>, _ stride: Int, _ width: Int,
                                 _ height: Int, _ dirty: [DirtyRect]) -> Void)?
 
     /// Diagnostics (multi-monitor tests, main thread): called before commit with the drawable's
     /// texture (the view's layer must have `framebufferOnly == false`), so a test can read back
     /// exactly what a view drew.
-    var drawableHook: ((_ drawable: MTLTexture, _ viewID: Int, _ commandBuffer: MTLCommandBuffer) -> Void)?
+    public var drawableHook: ((_ drawable: MTLTexture, _ viewID: Int, _ commandBuffer: MTLCommandBuffer) -> Void)?
 
     /// Main thread: the desktop on screen changed (first content, or a resized / re-laid-out
     /// desktop was promoted). Argument: the monitor keys it maps (empty: one plain desktop).
-    var onDesktopShown: (@MainActor (Set<Int>) -> Void)?
+    public var onDesktopShown: (@MainActor (Set<Int>) -> Void)?
 
     /// What a display tick did.
-    struct DrawResult {
-        var drew = false
+    public struct DrawResult {
+        public var drew = false
         /// The interpolator has frames due later: keep the display link running.
-        var keepTicking = false
+        public var keepTicking = false
         /// When the command buffer was committed (`CACurrentMediaTime`, 0: nothing drawn).
-        var committed: CFTimeInterval = 0
+        public var committed: CFTimeInterval = 0
     }
 
     /// True while a frame interpolator is attached (main thread: arrival-driven draws must not
     /// bypass its schedule).
-    var interpolationActive: Bool {
+    public var interpolationActive: Bool {
         pthread_mutex_lock(mutex)
         defer { pthread_mutex_unlock(mutex) }
         return interpolator != nil
@@ -127,7 +127,7 @@ final class MetalRenderer: FrameSink, @unchecked Sendable {
     }
 
     /// Pixel format of the desktop buffers. One place, so an HDR variant can choose another.
-    static let desktopPixelFormat: MTLPixelFormat = .bgra8Unorm
+    public static let desktopPixelFormat: MTLPixelFormat = .bgra8Unorm
     private static let desktopCVFormat: OSType = kCVPixelFormatType_32BGRA
 
     private let queue: MTLCommandQueue
@@ -137,10 +137,10 @@ final class MetalRenderer: FrameSink, @unchecked Sendable {
     /// 1×1 zero plane: every texel takes the SDR branch (no plane, or not copied yet).
     private let zeroPlane: MTLTexture
     /// Drawable format of a view presenting HDR (R in the low bits, like the plane's PQ word).
-    static let hdrDrawablePixelFormat: MTLPixelFormat = .rgb10a2Unorm
+    public static let hdrDrawablePixelFormat: MTLPixelFormat = .rgb10a2Unorm
     /// SDR reference white in the PQ layer: BT.2408 graphics white; the layer's EDR metadata maps
     /// it to EDR 1.0, so SDR content keeps its normal brightness next to HDR video.
-    static let hdrReferenceWhiteNits: Float = 203
+    public static let hdrReferenceWhiteNits: Float = 203
     private let nearestSampler: MTLSamplerState
     private let linearSampler: MTLSamplerState
     private let passDescriptor = MTLRenderPassDescriptor()
@@ -293,7 +293,7 @@ final class MetalRenderer: FrameSink, @unchecked Sendable {
     private var uploadDeferred: UInt64 = 0
     /// Tests: count of buffer writes that happened while the GPU held the buffer (must be 0).
     private var uploadInFlightWrites: UInt64 = 0
-    func uploadWaitStats() -> (waits: UInt64, waitMs: Double, deferred: UInt64, inFlightWrites: UInt64) {
+    public func uploadWaitStats() -> (waits: UInt64, waitMs: Double, deferred: UInt64, inFlightWrites: UInt64) {
         pthread_mutex_lock(mutex)
         defer { pthread_mutex_unlock(mutex) }
         return (uploadWaits, Double(uploadWaitNanos) / 1e6, uploadDeferred, uploadInFlightWrites)
@@ -406,7 +406,7 @@ final class MetalRenderer: FrameSink, @unchecked Sendable {
     }
     """
 
-    init?() {
+    public init?() {
         guard let device = MTLCreateSystemDefaultDevice(),
               let queue = device.makeCommandQueue() else { return nil }
         self.device = device
@@ -480,7 +480,7 @@ final class MetalRenderer: FrameSink, @unchecked Sendable {
 
     // MARK: - settings (main thread)
 
-    func setSmoothScaling(_ on: Bool) {
+    public func setSmoothScaling(_ on: Bool) {
         pthread_mutex_lock(mutex)
         smoothScaling = on
         pthread_mutex_unlock(mutex)
@@ -492,7 +492,7 @@ final class MetalRenderer: FrameSink, @unchecked Sendable {
     /// Turns client-side frame interpolation on / off / to another amount; takes effect at once,
     /// without reconnecting. Off (or unavailable, or a 10-bit stream) drops the interpolator,
     /// so the off path does no interpolation work at all.
-    func setFrameInterpolation(_ mode: InterpolationMode) {
+    public func setFrameInterpolation(_ mode: InterpolationMode) {
         pthread_mutex_lock(mutex)
         interpMode = mode
         pthread_mutex_unlock(mutex)
@@ -501,7 +501,7 @@ final class MetalRenderer: FrameSink, @unchecked Sendable {
 
     /// The decoded stream is 10-bit / HDR (VT low-latency interpolation takes 8-bit 4:2:0 only):
     /// interpolation is bypassed while set.
-    func setHighBitDepthStream(_ on: Bool) {
+    public func setHighBitDepthStream(_ on: Bool) {
         pthread_mutex_lock(mutex)
         highBitDepthStream = on
         pthread_mutex_unlock(mutex)
@@ -510,7 +510,7 @@ final class MetalRenderer: FrameSink, @unchecked Sendable {
 
     /// A view shows this desktop on a display with `refreshRate` Hz (phases are planned for the
     /// fastest view); call again when the view moves to another display.
-    func setInterpolationView(_ id: Int, refreshRate: Double) {
+    public func setInterpolationView(_ id: Int, refreshRate: Double) {
         pthread_mutex_lock(mutex)
         interpViews[id] = refreshRate
         let interp = interpolator
@@ -518,7 +518,7 @@ final class MetalRenderer: FrameSink, @unchecked Sendable {
         interp?.setView(id, refreshRate: refreshRate)
     }
 
-    func removeInterpolationView(_ id: Int) {
+    public func removeInterpolationView(_ id: Int) {
         pthread_mutex_lock(mutex)
         interpViews.removeValue(forKey: id)
         let interp = interpolator
@@ -538,7 +538,7 @@ final class MetalRenderer: FrameSink, @unchecked Sendable {
 
     /// HUD rows (main thread, called twice a second): interpolation state, source / output fps,
     /// generated / dropped, processing time and size. Rates are over the time since the last call.
-    func interpolationHUDRows(now: CFTimeInterval) -> [(String, String)] {
+    public func interpolationHUDRows(now: CFTimeInterval) -> [(String, String)] {
         pthread_mutex_lock(mutex)
         let mode = interpMode
         pthread_mutex_unlock(mutex)
@@ -560,7 +560,7 @@ final class MetalRenderer: FrameSink, @unchecked Sendable {
     }
 
     /// Why interpolation is not running although asked for (HUD); nil when running or off.
-    func interpolationUnavailableReason() -> String? {
+    public func interpolationUnavailableReason() -> String? {
         pthread_mutex_lock(mutex)
         defer { pthread_mutex_unlock(mutex) }
         guard !interpMode.isOff, interpolator == nil else { return nil }
@@ -608,7 +608,7 @@ final class MetalRenderer: FrameSink, @unchecked Sendable {
     /// HDR view turns interpolation off and makes uploads copy the plane; the last one leaving
     /// frees the plane textures.
     @discardableResult
-    func setHDRView(_ id: Int, _ on: Bool) -> Bool {
+    public func setHDRView(_ id: Int, _ on: Bool) -> Bool {
         pthread_mutex_lock(mutex)
         let before = !hdrViews.isEmpty
         if on { hdrViews.insert(id) } else { hdrViews.remove(id) }
@@ -631,7 +631,7 @@ final class MetalRenderer: FrameSink, @unchecked Sendable {
         return after
     }
 
-    var hdrPresentationActive: Bool {
+    public var hdrPresentationActive: Bool {
         pthread_mutex_lock(mutex)
         defer { pthread_mutex_unlock(mutex) }
         return !hdrViews.isEmpty
@@ -681,7 +681,7 @@ final class MetalRenderer: FrameSink, @unchecked Sendable {
     /// meanwhile: the interpolator takes one frame stream of the desktop's size, and a desktop
     /// of several monitors (up to 7680×4742 here) is far beyond what it can process per frame;
     /// per-monitor interpolators are future work (multimon.md §5).
-    func setMultiMonitor(_ on: Bool) {
+    public func setMultiMonitor(_ on: Bool) {
         pthread_mutex_lock(mutex)
         let changed = multiMonitor != on
         multiMonitor = on
@@ -693,7 +693,7 @@ final class MetalRenderer: FrameSink, @unchecked Sendable {
     /// A multi-monitor layout is about to be requested: `rects` are the monitors by view key in
     /// remote desktop coordinates (primary at (0,0)). A desktop of this layout's bounding-box
     /// size that arrives later gets these monitor rectangles (and regions).
-    func planMonitors(_ rects: [Int: PixelRect], primaryKey: Int?) {
+    public func planMonitors(_ rects: [Int: PixelRect], primaryKey: Int?) {
         let plan = Plan(rects: rects, primaryKey: primaryKey)
         pthread_mutex_lock(mutex)
         plans.removeAll { $0 == plan }
@@ -707,7 +707,7 @@ final class MetalRenderer: FrameSink, @unchecked Sendable {
     /// when the server re-arranged monitors without changing the desktop size (e.g. a primary
     /// swap with the same bounding box). Returns false if it could not be applied.
     @discardableResult
-    func applyServerMonitors(width: Int, height: Int, originX: Int, originY: Int, monitors: [PixelRect]) -> Bool {
+    public func applyServerMonitors(width: Int, height: Int, originX: Int, originY: Int, monitors: [PixelRect]) -> Bool {
         pthread_mutex_lock(mutex)
         var changed = false
         var ok = true
@@ -748,7 +748,7 @@ final class MetalRenderer: FrameSink, @unchecked Sendable {
     /// Framebuffer rectangle a view with `monitorKey` samples on the desktop now on screen
     /// (input mapping). nil key, or a key the desktop does not map with `wholeIfMissing`: the
     /// whole desktop (or, split per monitor, the primary's region). nil: nothing to show.
-    func sourceRect(monitorKey: Int?, wholeIfMissing: Bool) -> PixelRect? {
+    public func sourceRect(monitorKey: Int?, wholeIfMissing: Bool) -> PixelRect? {
         pthread_mutex_lock(mutex)
         defer { pthread_mutex_unlock(mutex) }
         guard let d = desktop else { return nil }
@@ -756,7 +756,7 @@ final class MetalRenderer: FrameSink, @unchecked Sendable {
     }
 
     /// Monitor keys of the desktop on screen (empty: a plain desktop / nothing yet).
-    func shownMonitorKeys() -> Set<Int> {
+    public func shownMonitorKeys() -> Set<Int> {
         pthread_mutex_lock(mutex)
         defer { pthread_mutex_unlock(mutex) }
         guard let d = desktop, d.hasContent else { return [] }
@@ -764,7 +764,7 @@ final class MetalRenderer: FrameSink, @unchecked Sendable {
     }
 
     /// Diagnostics (HUD / tests): how the desktop on screen is stored.
-    func desktopLayoutDescription() -> String {
+    public func desktopLayoutDescription() -> String {
         pthread_mutex_lock(mutex)
         defer { pthread_mutex_unlock(mutex) }
         guard let d = desktop else { return "—" }
@@ -788,7 +788,7 @@ final class MetalRenderer: FrameSink, @unchecked Sendable {
 
     /// Size of the desktop currently on screen (may trail the remote size for a few
     /// frames after a resize).
-    func displayedSize() -> (width: Int, height: Int) {
+    public func displayedSize() -> (width: Int, height: Int) {
         pthread_mutex_lock(mutex)
         defer { pthread_mutex_unlock(mutex) }
         return (desktop?.width ?? 0, desktop?.height ?? 0)
@@ -796,7 +796,7 @@ final class MetalRenderer: FrameSink, @unchecked Sendable {
 
     /// Main thread: a new session is about to feed the renderer. The current picture stays
     /// on screen until the new session delivers its desktop.
-    func beginOwner() -> UInt64 {
+    public func beginOwner() -> UInt64 {
         pthread_mutex_lock(mutex)
         defer { pthread_mutex_unlock(mutex) }
         owner &+= 1
@@ -1039,7 +1039,7 @@ final class MetalRenderer: FrameSink, @unchecked Sendable {
     /// The remote desktop was (re)allocated. Returns a token that later `upload` calls
     /// must present; uploads from an older framebuffer (or an older session) are ignored.
     /// Returns 0 (never a valid token) when `owner` is no longer the current one.
-    func setFramebuffer(owner: UInt64, pixels: UnsafePointer<UInt8>, width: Int, height: Int,
+    public func setFramebuffer(owner: UInt64, pixels: UnsafePointer<UInt8>, width: Int, height: Int,
                         stride: Int) -> UInt64 {
         pthread_mutex_lock(mutex)
         let current = owner == self.owner
@@ -1197,7 +1197,7 @@ final class MetalRenderer: FrameSink, @unchecked Sendable {
     /// and publishes them. `base` only needs to be valid for the duration of the call.
     /// `hdr`: where the HDR plane is copied from while a view presents HDR (the session; nil, or
     /// no HDR view: nothing happens beyond the SDR path).
-    func upload(token: UInt64, base: UnsafePointer<UInt8>, stride: Int,
+    public func upload(token: UInt64, base: UnsafePointer<UInt8>, stride: Int,
                 rects: UnsafePointer<DirtyRect>, count: Int, hdr hdrSource: HDRPlaneSource? = nil) {
         let traceStages = Self.traceUploadStages
         let uploadStart = traceStages ? CACurrentMediaTime() : 0
@@ -1414,7 +1414,7 @@ final class MetalRenderer: FrameSink, @unchecked Sendable {
 
     /// True while a resized desktop is waiting to be shown (the view keeps ticking so
     /// the swap is not missed when the server stays quiet).
-    func hasPendingDesktop() -> Bool {
+    public func hasPendingDesktop() -> Bool {
         pthread_mutex_lock(mutex)
         defer { pthread_mutex_unlock(mutex) }
         // Only a desktop that already has content can still be promoted by age; one that has
@@ -1463,7 +1463,7 @@ final class MetalRenderer: FrameSink, @unchecked Sendable {
     /// `monitorKey`: the monitor this view shows (nil: the whole desktop); a key the shown
     /// desktop does not map draws the whole desktop when `wholeIfMissing`, else black.
     @discardableResult
-    func draw(in layer: CAMetalLayer, synchronous: Bool, target: CFTimeInterval = 0,
+    public func draw(in layer: CAMetalLayer, synchronous: Bool, target: CFTimeInterval = 0,
               refresh: CFTimeInterval = 0, viewID: Int = 0, monitorKey: Int? = nil,
               wholeIfMissing: Bool = true, tap: FrameSignal.Tap? = nil,
               linkTimestamp: CFTimeInterval = 0, onArrival: Bool = false,
@@ -1649,7 +1649,7 @@ final class MetalRenderer: FrameSink, @unchecked Sendable {
 
     /// Diagnostics / tests: a copy of the frame currently on screen (the whole desktop; areas
     /// no monitor covers are black when it is kept per monitor).
-    func copyDisplayedImage() -> CGImage? {
+    public func copyDisplayedImage() -> CGImage? {
         pthread_mutex_lock(mutex)
         defer { pthread_mutex_unlock(mutex) }
         guard let d = desktop else { return nil }

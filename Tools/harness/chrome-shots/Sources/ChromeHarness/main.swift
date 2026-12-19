@@ -6,6 +6,7 @@
 //        ChromeHarness behaviour <outdir>
 import AppKit
 import SwiftUI
+@testable import NaruRender
 @testable import NaruSession
 
 setlinebuf(stdout)

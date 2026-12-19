@@ -55,10 +55,14 @@ let package = Package(
         // Remote PC optimizer: catalog, recommendation, scripts, the check/apply/undo flow.
         .target(name: "NaruHostTuning", dependencies: ["NaruCore"], path: "Sources/NaruHostTuning"),
 
+        // Renderer: Metal desktop textures, upload / draw / present pacing, frame interpolation,
+        // region math. Metal / CoreVideo / VideoToolbox + NaruCore only: no engine, no windows.
+        .target(name: "NaruRender", dependencies: ["NaruCore"], path: "Sources/NaruRender"),
+
         // Session layer: Swift wrapper over NaruEngine, Metal view, input, session windows.
         .target(
             name: "NaruSession",
-            dependencies: ["NaruEngine", "NaruCore", "NaruHostTuning"],
+            dependencies: ["NaruEngine", "NaruCore", "NaruRender", "NaruHostTuning"],
             path: "Sources/NaruSession"
         ),
 
@@ -107,7 +111,7 @@ let package = Package(
         // interpolation scheduling. Host-setup tests reuse the optimizer's SimHost from NaruHostTuningTests.
         .testTarget(
             name: "NaruSessionTests",
-            dependencies: ["NaruSession", "NaruCore", "NaruHostTuning", "NaruHostTuningTests"],
+            dependencies: ["NaruSession", "NaruRender", "NaruCore", "NaruHostTuning", "NaruHostTuningTests"],
             path: "Tests/NaruSessionTests"
         ),
         // C/ObjC unit tests of the facade (input ring, clipboard converters, monitor validation).

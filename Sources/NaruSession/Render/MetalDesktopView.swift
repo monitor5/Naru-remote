@@ -2,6 +2,7 @@ import AppKit
 import Metal
 import NaruCore
 import NaruEngine
+import NaruRender
 import QuartzCore
 
 /// What the desktop view needs from its window controller.

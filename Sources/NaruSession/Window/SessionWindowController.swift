@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import NaruCore
 import NaruHostTuning
+import NaruRender
 import NaruEngine
 import SwiftUI
 

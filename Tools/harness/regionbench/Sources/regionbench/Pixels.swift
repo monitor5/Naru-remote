@@ -8,6 +8,7 @@
 import CoreVideo
 import Foundation
 import NaruEngine
+@testable import NaruRender
 @testable import NaruSession
 
 func pixelSequences(_ dumps: [String]) -> [(String, [[DirtyRect]])] {

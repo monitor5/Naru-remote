@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+@testable import NaruRender
 @testable import NaruSession
 
 // Pure timing tests of InterpolationScheduler (docs/handoff/interpolation.md, "Schedule").

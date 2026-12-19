@@ -1,5 +1,6 @@
 import AppKit
 import NaruCore
+import NaruRender
 import SwiftUI
 
 /// One extra window of a multi-monitor session (multimon.md §1, §8 B4): shows one remote

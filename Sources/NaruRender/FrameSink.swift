@@ -19,18 +19,26 @@ public struct DirtyRect: Sendable {
 
 /// The engine's HDR plane while it is locked (hdr.md §3.2): desktop sized, `stride` 32-bit
 /// words per row, two words per pixel (`.rg32Uint`). `texels` is valid until `unlockPlane()`.
-struct HDRPlaneView {
-    var texels: UnsafePointer<UInt32>?
-    var width: UInt32
-    var height: UInt32
-    var stride: UInt32
+public struct HDRPlaneView {
+    public var texels: UnsafePointer<UInt32>?
+    public var width: UInt32
+    public var height: UInt32
+    public var stride: UInt32
     /// Union of the areas written since the last lock (the lock clears it).
-    var dirty: DirtyRect
+    public var dirty: DirtyRect
+
+    public init(texels: UnsafePointer<UInt32>?, width: UInt32, height: UInt32, stride: UInt32, dirty: DirtyRect) {
+        self.texels = texels
+        self.width = width
+        self.height = height
+        self.stride = stride
+        self.dirty = dirty
+    }
 }
 
 /// Where the renderer copies the HDR plane from (the session: it wraps the engine's
 /// lock / unlock of the plane). Called on the protocol thread, inside `upload`.
-protocol HDRPlaneSource: AnyObject {
+public protocol HDRPlaneSource: AnyObject {
     /// Locks the plane and clears its dirty rectangle; nil (not locked) when there is no plane.
     func lockPlane() -> HDRPlaneView?
     /// Releases a lock taken by a successful `lockPlane()`.
@@ -38,7 +46,7 @@ protocol HDRPlaneSource: AnyObject {
 }
 
 /// What a session feeds decoded frames into (the renderer).
-protocol FrameSink: AnyObject, Sendable {
+public protocol FrameSink: AnyObject, Sendable {
     /// Main thread: a new session is about to feed the sink; returns its owner id.
     func beginOwner() -> UInt64
     /// Protocol thread: the remote desktop was (re)allocated. Returns the token later uploads
