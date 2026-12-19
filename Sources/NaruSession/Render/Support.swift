@@ -1,4 +1,5 @@
 import Foundation
+import NaruCore
 import NaruEngine
 import QuartzCore
 import os

@@ -1,3 +1,4 @@
+import NaruCore
 import NaruEngine
 import XCTest
 @testable import NaruSession

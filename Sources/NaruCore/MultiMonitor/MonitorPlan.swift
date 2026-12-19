@@ -19,7 +19,6 @@
 // panel, else the Mac main display. A display that appears is added, one that goes is removed.
 
 import Foundation
-import NaruCore
 
 public struct MonitorPlan: Equatable, Sendable {
     public struct Slot: Equatable, Sendable {

@@ -1,5 +1,5 @@
 import XCTest
-import NaruCore
+@testable import NaruCore
 @testable import NaruSession
 
 func entry(_ d: LocalDisplay, _ form: MonitorEntry.Form = .fullScreen, columns: Int = 1, primary: Bool = false,

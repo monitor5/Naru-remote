@@ -1,5 +1,5 @@
 import XCTest
-import NaruCore
+@testable import NaruCore
 @testable import NaruSession
 
 // "All displays" (MonitorMode.all): one full-screen remote monitor per connected display,

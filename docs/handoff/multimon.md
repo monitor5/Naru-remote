@@ -551,8 +551,8 @@ at (-1920,249)):
 `build/multimon-tests/geom` — its sources are relative symlinks to the real files)
 | File | What |
 |---|---|
-| `Sources/NaruSession/MultiMonitor/MultiMonitorLayout.swift` | geometry (slots: displays, columns, windows) |
-| `Sources/NaruSession/MultiMonitor/MonitorPlan.swift` | profile entries + connected displays → slots, fallbacks |
+| `Sources/NaruCore/MultiMonitor/MultiMonitorLayout.swift` | geometry (slots: displays, columns, windows) |
+| `Sources/NaruCore/MultiMonitor/MonitorPlan.swift` | profile entries + connected displays → slots, fallbacks |
 | `Sources/NaruSession/MultiMonitor/DisplayArrangement.swift` | NSScreen → LocalDisplay; DisplayArrangementObserver |
 | `Sources/NaruCore/SettledChangeDetector.swift` | settling detector + DisplayChangeTriggers (notification + CG callback) |
 | `Sources/NaruCore/ConnectionProfile.swift` | `monitorMode`, `monitors: [MonitorEntry]`, `useNotchArea`, `MonitorEntry`, `FailableDecodable` |
@@ -746,7 +746,7 @@ borderless window as multi-monitor. Phase-2 hook-up steps C1–C6 there compleme
 | `Sources/NaruEngine/include/NaruRDP.h` | section `/* ---- monitors ---- */` (additive, before "misc") |
 | `Sources/NaruEngine/naru_internal.h` | `naru_monitor_state` + `struct naru_session.mon` (appended) + hook prototypes |
 | `Sources/NaruEngine/naru_session.c` | 9 one-line hooks, each commented `/* monitors */` (below) |
-| `Sources/NaruSession/MultiMonitor/MonitorEngineBridge.swift` (new) | `EngineMonitor`, `ServerMonitorLayout`, `MonitorEngineBridge` (RemoteLayout → C, report → Swift, Windows live-layout heuristic) |
+| `Sources/NaruCore/MultiMonitor/MonitorEngineBridge.swift` + `Sources/NaruSession/MultiMonitor/MonitorEngineBridge+Engine.swift` (C conversions) (new) | `EngineMonitor`, `ServerMonitorLayout`, `MonitorEngineBridge` (RemoteLayout → C, report → Swift, Windows live-layout heuristic) |
 | `Tools/naru-probe/main.swift` | `--monitors`, `--layout-at`, `--png-at`, `--check-at`, `--mouse-at`, `--run-at`, `--flood-at`, monitor report lines, `--hammer-all` also hammers the monitor API |
 | `patches/0007-disp-monitor-count.patch` | FreeRDP Display Control client header-length fix (staged: `build/xcframework-mm/FreeRDP.xcframework` = 0001,0003–0007; NOT in `Frameworks/`) |
 | `patches/testbench/0003-shadow-multimon.patch` | multi-monitor shadow test server (private build `build/freerdp-testbench-mm`, source copy `build/freerdp-testbench-mm-src`) |

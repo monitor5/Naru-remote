@@ -1,6 +1,7 @@
 import CoreVideo
 import Foundation
 import Metal
+import NaruCore
 import NaruEngine
 import QuartzCore
 

@@ -4,6 +4,7 @@ import Foundation
 import CoreVideo
 import Metal
 import QuartzCore
+import NaruCore
 import NaruEngine
 @testable import NaruSession
 
