@@ -7,6 +7,7 @@
 # not shifted real content, 0 translated pixels that are not a real-pixel copy; movingWindow 1080p checks 36
 # generated frames on the translation path; cycles leave 0 interpolators alive; resize interpolates at all 4 sizes.
 # Generated-frame counts of scrollingText / video depend on machine load ("busy" skips) and are only printed.
+# timing: 24/30/60 fps sources on simulated 60/120 Hz pulls, x4: every real frame that is due is shown.
 set -u
 H="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$H/../../.." && pwd)"
 OUT="$ROOT/.build-harness/interp"; mkdir -p "$OUT"
@@ -37,6 +38,15 @@ for c in "1920 1080 movingWindow 2" "3840 2160 movingWindow 2" "1920 1080 moving
   if [ "$3" = consoleScroll ] && [[ "$line" == *"in-place change"* ]]; then
     echo "KNOWN consoleScroll is classified as in-place change (doc §7c table: translation, 36 frames); pre-existing, same with the pre-move binary"
   fi
+done
+# Real frames on glass (simulated display link, real VideoToolbox): every real frame due must be shown under
+# its own seq; a generated frame never takes its place (24 -> 60 lost 15 of 71 before the scheduler fix).
+for c in "24 60" "30 60" "30 120" "60 120" "24 120"; do
+  set -- $c
+  line=$("$B" timing 1920 1080 movingWindow $1 $2 4 3 2>&1 | grep "real shown" | tail -1); echo "$line" >> "$LOG"
+  rshown=$(echo "$line" | sed -nE 's/.*real shown ([0-9]+)\/([0-9]+).*/\1/p'); rdue=$(echo "$line" | sed -nE 's/.*real shown ([0-9]+)\/([0-9]+).*/\2/p')
+  echo "     timing $1->$2 x4: real shown $rshown/$rdue, $(echo "$line" | grep -oE 'gen +[0-9]+ shown +[0-9]+')"
+  check "timing $1->$2 x4: every real frame shown" '[ -n "$rdue" ] && [ "$rdue" -gt 0 ] && [ "$rshown" = "$rdue" ]'
 done
 cyc=$("$B" cycles 200 2>&1 | tee -a "$LOG")
 echo "$cyc" | sed 's/^/     /'
