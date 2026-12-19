@@ -132,11 +132,8 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
     // Large desktops vs H.264 (chrome.md "H.264 envelope"): see DisplayModePolicy.
     private var displayMode = DisplayModePolicy()
     private var h264Session: Bool { displayMode.h264Session }
-    /// Codec failure fallback (noteVideoCodec, codec-verification.md): failures seen at the last
-    /// 2 s tick, graphics-channel closes seen, time of the last recovery reconnect.
-    var codecFailuresSeen: UInt64 = 0
-    var gfxClosedSeen: UInt32 = 0
-    var lastCodecRecovery: CFTimeInterval = -1000
+    /// Codec failure fallback (noteVideoCodec, codec-verification.md).
+    private var codecRecovery = CodecRecoveryPolicy()
     /// The next connect is a deliberate display-mode reconnect: no overlay, no phase change,
     /// the last frame stays on screen.
     private var quietConnect = false
@@ -1792,26 +1789,16 @@ extension SessionWindowController {
     /// AV1 off for this host (HostCodecMemory, a week).
     private func noteVideoCodec() {
         guard state == .connected, let v = session?.videoCodecState() else { return }
-        if v.capsVersion != 0, !v.codec.isEmpty {
+        if CodecRecoveryPolicy.remembersCodec(v) {
             HostCodecMemory.shared.note(host: profile.host, port: profile.port, hevc: v.isHEVC,
                                         offeredHEVC: profile.performance.codec.offersHEVC)
         }
-        // a run still open at two ticks in a row: no good video frame for 2 s or more
-        let stuck = v.failureRun > 0 && codecFailuresSeen > 0
-        let closed = v.gfxChannelClosed > gfxClosedSeen
-        codecFailuresSeen = v.failureRun > 0 ? v.codecFailures : 0
-        gfxClosedSeen = v.gfxChannelClosed
-        guard stuck || closed else { return }
-        let now = CACurrentMediaTime()
-        guard now - lastCodecRecovery > 60 else { return }
-        lastCodecRecovery = now
-        if v.lastFailedCodec == 0x01 { // AV1
+        guard case .recover(let av1Failed) = codecRecovery.tick(v, now: CACurrentMediaTime()) else { return }
+        if av1Failed {
             HostCodecMemory.shared.noteAV1Failure(host: profile.host, port: profile.port)
         }
         NSLog("Naru: codec recovery reconnect (failures %llu, run %u, codec 0x%x, gfx closed %u)",
               v.codecFailures, v.failureRun, v.lastFailedCodec, v.gfxChannelClosed)
-        codecFailuresSeen = 0
-        gfxClosedSeen = 0
         switchDisplayMode(notice: L10n.pictureStalledReconnecting, symbol: "arrow.clockwise")
     }
 
