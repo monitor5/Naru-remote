@@ -1,16 +1,7 @@
 import Foundation
 
 extension HostTuning {
-    public enum FlowKind: String, Codable, CaseIterable, Sendable {
-        /// Read and show (the user may go on to apply).
-        case check
-        /// Read, preselect the recommended items.
-        case applyRecommended
-        /// The "H.265 (HEVC) setup…" entry: only the `hevc` item.
-        case hevc
-        /// Undo Naru's latest changes on this host.
-        case undo
-    }
+    public typealias FlowKind = HostTuningFlowKind
 
     /// Check → recommend → apply → verify → (reconnect) → (undo), as a pure state machine.
     ///

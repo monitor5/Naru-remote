@@ -27,7 +27,7 @@ public struct ConnectionProfile: Codable, Identifiable, Hashable, Sendable {
     /// USB device redirection (MS-RDPEUSB). Kept beside `redirection` so older saved
     /// libraries without the key still decode.
     public var usb: USBRedirectionSettings
-    /// Remote PC optimizer: goal and switches (Sources/NaruModel/HostTuning/NaruOptimizer.swift).
+    /// Remote PC optimizer: goal and switches (OptimizationSettings.swift; the optimizer is HostTuning/NaruOptimizer.swift).
     public var optimization: OptimizationSettings
 
     /// Extra FreeRDP command line options, one per line or space separated
