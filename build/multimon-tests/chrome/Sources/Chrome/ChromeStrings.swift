@@ -1,1 +1,0 @@
-../../../../../Sources/NaruSession/Window/Chrome/ChromeStrings.swift
