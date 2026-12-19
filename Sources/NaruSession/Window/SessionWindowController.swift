@@ -46,7 +46,8 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
     private var domain: String
     private var password: String?
     private var gatewayPassword: String?
-    private var pendingSaves: [CredentialsToSave] = []
+    /// Typed answers waiting for a successful connect before they are saved (CredentialSaveQueue).
+    private var credentialSaves = CredentialSaveQueue()
 
     let renderer: MetalRenderer
     let desktopView: MetalDesktopView
@@ -954,9 +955,8 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
         if plan.firstConnect {
             SessionHub.shared.sessionDidConnect?(profile.id)
         }
-        let saves = pendingSaves
-        pendingSaves.removeAll()
-        for item in saves { SessionHub.shared.saveCredentials?(item) }
+        // Only the answers this connection actually used, each with its own "remember" choice.
+        for item in credentialSaves.connected() { SessionHub.shared.saveCredentials?(item) }
 
         // After (re)connect the layout must be re-sent if the window differs from the desktop.
         lastRequested = nil
@@ -1043,7 +1043,12 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
             return
         }
         let text = describe(reason)
-        if text.isAuthFailure { password = nil }
+        if text.isAuthFailure {
+            // The credentials in use were refused: forget the session password (asked again) and
+            // drop every queued save; a gateway password typed for this attempt is unproven too.
+            password = nil
+            if credentialSaves.authenticationFailed().contains(.gateway) { gatewayPassword = nil }
+        }
         setOverlay(.disconnected(title: text.title, message: text.message, detail: text.detail))
         setPhase(.disconnected)
         // liveness: a session that ended because the server could not be reached comes back by
@@ -1165,23 +1170,29 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
         let host = prompt.kind == .gateway ? profile.gateway.host : profile.address
         let view = CredentialSheet(prompt: filled, host: host) { [weak self] answer in
             if let sheet { self?.endSheet(sheet) }
-            if let answer, let self { self.accept(answer, kind: prompt.kind) }
+            self?.accept(answer, kind: prompt.kind)
             reply(answer)
         }
-        sheet = presentSheet(view, on: window) { reply(nil) }
+        sheet = presentSheet(view, on: window) { [weak self] in
+            self?.accept(nil, kind: prompt.kind)
+            reply(nil)
+        }
         if let answer = Self.testCredentialAnswer {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
                 guard let self, let sheet, self.activeSheet === sheet else { return }
                 Self.testSheetShown?(self, "credentials")
                 self.endSheet(sheet)
                 let a = answer(filled)
-                if let a { self.accept(a, kind: prompt.kind) }
+                self.accept(a, kind: prompt.kind)
                 reply(a)
             }
         }
     }
 
-    private func accept(_ answer: CredentialAnswer, kind: CredentialKind) {
+    /// A credential prompt ended: `answer` nil means cancelled (or torn down).
+    private func accept(_ answer: CredentialAnswer?, kind: CredentialKind) {
+        credentialSaves.answered(kind, answer, profileID: profile.id)
+        guard let answer else { return }
         switch kind {
         case .gateway:
             gatewayPassword = answer.password
@@ -1191,11 +1202,6 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
             username = answer.username
             domain = answer.domain
             password = answer.password
-        }
-        if answer.remember {
-            pendingSaves.append(CredentialsToSave(profileID: profile.id, username: answer.username,
-                                                  domain: answer.domain, password: answer.password,
-                                                  isGateway: kind == .gateway))
         }
     }
 
