@@ -109,7 +109,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
     private var lastStatus = ""
     private var isClosing = false
     /// liveness: automatic fresh-session retries after a network failure (reset on connect)
-    private var networkRetries = 0
+    private var networkRetry = NetworkRetryPolicy()
     private var networkRetryTimer: Timer?
     private var capturingShortcuts = false
     private var keyUpMonitor: Any?
@@ -972,7 +972,7 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
     }
 
     private func didConnect() {
-        networkRetries = 0 // liveness
+        networkRetry.reset() // liveness
         // The overlay (and the phase shown in the title, tab and bar) changes only once the new
         // connection's first frame is on screen — and, while the link keeps dropping right after
         // reconnecting, only once it has lasted `stableAfter` s. So a flapping link shows one
@@ -1092,15 +1092,12 @@ final class SessionWindowController: NSWindowController, NSWindowDelegate, RDPSe
     /// is retried with a fresh engine session after 2, 4, 8, 16, 30 s; then only a network
     /// change / wake retries (reconnectWhenNetworkChanges).
     private func scheduleNetworkRetry() {
-        let delays: [TimeInterval] = [2, 4, 8, 16, 30]
-        guard networkRetries < delays.count else { return }
-        let delay = delays[networkRetries]
-        networkRetries += 1
+        guard let delay = networkRetry.nextDelay() else { return }
         networkRetryTimer?.invalidate()
         networkRetryTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, !self.isClosing, self.state == .disconnected, self.session == nil else { return }
-                NSLog("Naru: network failure: automatic retry %d", self.networkRetries)
+                NSLog("Naru: network failure: automatic retry %d", self.networkRetry.retries)
                 self.reconnect()
             }
         }
