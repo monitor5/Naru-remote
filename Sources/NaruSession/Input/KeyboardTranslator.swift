@@ -85,7 +85,7 @@ final class KeyboardTranslator {
             }
             releaseKey(keyCode)   // missed keyUp: release before pressing again
         }
-        pressKey(keyCode)
+        pressKey(keyCode, modifierFlags: modifierFlags)
         return flush()
     }
 
@@ -194,12 +194,18 @@ final class KeyboardTranslator {
         var local = false
         if m.command && m.control && m.option && KeyboardTables.escapeHatchKeys.contains(keyCode) {
             local = true
-        } else if settings.commandKey == .smart, m.command, !m.control, !m.option, !m.shift,
-                  KeyboardTables.smartLocalKeys.contains(keyCode) {
+        } else if isSmartLocalKey(keyCode, m) {
             local = true
         }
         if local { commandUsed = true }
         return local
+    }
+
+    /// Smart mode, ⌘ held alone, Q or M: the app's own ⌘Q / ⌘M. With any other modifier
+    /// (⌘⇧Q, ⌘⇧M, ⌘⌥Q …) the key is an ordinary smart-⌘ chord key (keyboard.md).
+    private func isSmartLocalKey(_ keyCode: UInt16, _ m: Effective) -> Bool {
+        settings.commandKey == .smart && m.command && !m.control && !m.option && !m.shift
+            && KeyboardTables.smartLocalKeys.contains(keyCode)
     }
 
     /// The view calls this on every mouse-button down. In smart mode with ⌘ held it cancels
@@ -282,14 +288,15 @@ final class KeyboardTranslator {
         return lookup(keyCode)
     }
 
-    private func pressKey(_ keyCode: UInt16) {
+    private func pressKey(_ keyCode: UInt16, modifierFlags: UInt) {
         let base = baseScancode(keyCode)
         guard settings.commandKey == .smart, smartCommandDown else {
             if base != 0 { hold(keyCode, base) }
             return
         }
-        // Smart ⌘ chord.
-        if KeyboardTables.smartLocalKeys.contains(keyCode) { return }
+        // Smart ⌘ chord. ⌘Q / ⌘M with ⌘ alone stay local (the menu quits / minimises); the
+        // same test as isLocalShortcut, so ⌘⇧Q is Win+Shift+Q.
+        if isSmartLocalKey(keyCode, effectiveModifiers(modifierFlags)) { return }
         switch keyCode {
         case MacKeyCode.tab:
             setChord(.alt); hold(keyCode, RDPScancode.tab)              // ⌘Tab → Alt+Tab
