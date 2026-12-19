@@ -1,5 +1,5 @@
 import XCTest
-@testable import Chrome
+@testable import NaruSession
 
 final class EdgeRevealTests: XCTestCase {
     let screen = CGRect(x: 0, y: 0, width: 2056, height: 1329)
@@ -120,7 +120,8 @@ final class ShortcutTests: XCTestCase {
                     "chrome.ctrlAltDel", "chrome.notchArea", "chrome.captureShortcuts", "chrome.releaseKeyboard", "chrome.pin",
                     "chrome.unpin", "chrome.barHidden", "chrome.shortcuts", "chrome.quality.good", "chrome.quality.fair",
                     "chrome.quality.poor", "chrome.quality.unknown", "chrome.hint", "chrome.hint.dismiss",
-                    "chrome.state.connecting", "chrome.state.reconnecting", "chrome.state.disconnected"]
+                    "chrome.state.connecting", "chrome.state.reconnecting", "chrome.state.disconnected",
+                    "chrome.hevcSetup", "chrome.remotePCOptimization"]
         for k in keys { XCTAssertNotNil(ChromeL10n.korean[k], k) }
         XCTAssertEqual(Set(keys), Set(ChromeL10n.korean.keys))
     }

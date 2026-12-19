@@ -1,9 +1,8 @@
 // swift-tools-version: 5.10
-// Tests for the host setup runtime (docs/handoff/hostsetup-runtime.md).
+// hs-client: the e2e client for the host setup runtime (docs/handoff/hostsetup-runtime.md).
 // Sources/HostSetupCore -> Sources/NaruSession/HostSetup/Core (pure part, its own module here),
 // Sources/NaruRDP -> the facade, Sources/NaruModel -> the model (HostTuning.Flow), Frameworks -> the live engine.
-//   swift test --scratch-path ../../.build-hostsetup-tests            unit tests (virtual clock)
-//   swift build --product hs-client ...; python3 tests/e2e.py         against tests/../server/hs-server
+// Unit tests live in the root package (Tests/NaruSessionTests/HostSetup). Run: ./run.sh
 import PackageDescription
 
 let package = Package(
@@ -30,7 +29,5 @@ let package = Package(
         .target(name: "NaruModel", path: "Sources/NaruModel"),
         .target(name: "HostSetupCore", dependencies: ["NaruModel"], path: "Sources/HostSetupCore"),
         .executableTarget(name: "hs-client", dependencies: ["NaruRDP", "HostSetupCore", "NaruModel"], path: "Sources/hs-client"),
-        // SimHost.swift is the optimizer agent's simulated Windows PC (build/optimizer-tests), linked in.
-        .testTarget(name: "HostSetupTests", dependencies: ["HostSetupCore", "NaruModel"], path: "Tests/HostSetupTests"),
     ]
 )

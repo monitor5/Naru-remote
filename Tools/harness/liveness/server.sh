@@ -1,7 +1,7 @@
 #!/bin/bash
 # Liveness test server (build-server.sh binary): server.sh PORT [--hb N] [--static] [--udp] [--fps N] [--motion M]
 # TLS, no auth, AVC420 only, 1280x720. Log: build/liveness/server-PORT.log, pid: server-PORT.pid
-R="$(cd "$(dirname "$0")/../.." && pwd)"
+R="$(cd "$(dirname "$0")/../../.." && pwd)"
 BIN="$R/build/liveness/srv-build/server/shadow/cli/freerdp-shadow-cli"
 PORT=$1; shift; HB=0 ST=0 UDP=0 FPS=30 MOTION=small
 while [ $# -gt 0 ]; do case "$1" in --hb) HB=$2; shift 2;; --static) ST=1; shift;; --udp) UDP=1; shift;; --fps) FPS=$2; shift 2;; --motion) MOTION=$2; shift 2;; *) echo "?$1"; exit 2;; esac; done

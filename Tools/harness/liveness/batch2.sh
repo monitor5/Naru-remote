@@ -1,7 +1,7 @@
 #!/bin/bash
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../../.."
 export NARU_LIVENESS=1 NARU_LIVENESS_TRACE=1
-S=build/liveness/sc.sh
+S=Tools/harness/liveness/sc.sh
 $S stall-heal 45 35410 35411 tcp-only '6:{"tcp_stall": true}' '30:{"tcp_stall": false}'
 # blackhole during each stage of the FIRST connect (RTT 100 ms; NLA server 35440: tcp <0.2 s, tls 0.2-0.4, nla 0.4-0.6, rdp 0.6-1.0)
 export USER_NAME=bench USER_PASS=bench EXTRA_RDP="/sec:nla"

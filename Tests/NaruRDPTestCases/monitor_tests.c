@@ -1,9 +1,13 @@
-/* Unit tests for the pure part of Sources/NaruRDP/naru_monitors.c: validation, truncation to
+/* Unit tests for the pure part of Sources/NaruRDP/graphics/naru_monitors.c: validation, truncation to
  * the server's limits, and the acceptance verdict (multimon.md §6 "Fallback (decision)").
- *   cd build/multimon-tests/engine && ./run-tests.sh
+ * Run by Tests/NaruRDPTests (swift test --filter NaruRDPTests).
  */
-#define NARU_MONITORS_PURE_ONLY 1
-#include "../../../Sources/NaruRDP/naru_monitors.c"
+#include "NaruRDP.h"
+#include "NaruRDPTestCases.h"
+
+/* exported by naru_monitors.c without a header */
+uint32_t naru_monitors_fit(const naru_monitor* in, uint32_t n, uint32_t max_monitors,
+                           uint64_t area_budget, naru_monitor* out);
 
 #include <stdio.h>
 
@@ -155,11 +159,13 @@ static void test_evaluate(void)
 	      "count differs");
 }
 
-int main(void)
+int naru_test_monitors(int* out_checks)
 {
+	failures = 0; checks = 0;
 	test_validate();
 	test_fit();
 	test_evaluate();
 	printf("%d checks, %d failures\n", checks, failures);
-	return failures ? 1 : 0;
+	*out_checks = checks;
+	return failures;
 }

@@ -1,0 +1,7 @@
+hash 1:1 1600x1000 9e7ec392efc77932 layer bgra8Unorm+sRGB=yes
+1:1 drawable == framebuffer: true
+hash down 0.6 smooth 960x600 95dbc1dd7aa285ef layer bgra8Unorm+sRGB=yes
+hash down 0.6 nearest 960x600 3bf232217a9ab8ec layer bgra8Unorm+sRGB=yes
+hash up 1.25 smooth 2000x1250 88233761b221b6dd layer bgra8Unorm+sRGB=yes
+hash letterbox smooth 1500x1100 189b5414b5ff587a layer bgra8Unorm+sRGB=yes
+RESULT 0 failure(s)

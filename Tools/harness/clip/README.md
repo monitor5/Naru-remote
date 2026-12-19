@@ -1,0 +1,1 @@
+# clip — clipboard loopback suite: NaruRDP's cliprdr bridge (text/HTML/RTF/images/files, feature masks, 4K images, connect/free races, two sessions, auto-reconnect) against a FreeRDP cliprdr test server; run `bash Tools/harness/clip/run.sh [--general] [--long]` (output in `.build-harness/clip/`).

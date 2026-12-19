@@ -2,12 +2,12 @@
 # Two sessions in one process (named pasteboard): key-window rule, last server list owns the
 # Mac pasteboard, cross-session copy, no cross-wiring under rapid alternation.
 # usage: app/two.sh [appclient-binary] [rounds, default 20]
-HERE="$(cd "$(dirname "$0")/.." && pwd)"; cd "$HERE"
-. app/lib.sh
-BIN=${1:-app/appclient}; ROUNDS=${2:-20}
+. "$(dirname "$0")/../env.sh"; cd "$WORK"
+. "$CLIP/app/lib.sh"
+BIN=${1:-$BINDIR/appclient}; ROUNDS=${2:-20}
 PB=naru-clip-two-$$
 export NARU_CLIP_PASTEBOARD=$PB NARU_CLIP_PREFETCH=${NARU_CLIP_PREFETCH:-auto}
-PA=${PORT:-34045}; PB2=$((PA+1))
+PA=${PORT:-35215}; PB2=$((PA+1))
 srv_start A $PA 5; srv_start B $PB2 6
 app_start $BIN
 echo "== $BIN"

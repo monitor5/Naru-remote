@@ -1,12 +1,11 @@
 #!/bin/bash
 # FreeRDP_ClipboardFeatureMask (direction-to / files-to) is respected.
-HERE="$(cd "$(dirname "$0")" && pwd)"; cd "$HERE"
-ROOT="$HERE/root"
-PORT=${PORT:-34003}
-HB=${1:-./harness/harness}
+. "$(dirname "$0")/../env.sh"; cd "$WORK"
+PORT=${PORT:-35203}
+HB=${1:-$BINDIR/harness}
 PB=naru-clip-mask-$$
 export NARU_CLIP_PASTEBOARD=$PB
-PBT=./harness/pbtool
+PBT=$BINDIR/pbtool
 mkdir -p out
 PASS=0; FAIL=0
 ok() { echo "PASS $*"; PASS=$((PASS+1)); }
@@ -14,7 +13,7 @@ bad() { echo "FAIL $*"; FAIL=$((FAIL+1)); }
 waitn() { local pat="$1" n="$2" f="${3:-out/m-srv.log}" i=0; while [ "$(grep -c -- "$pat" "$f")" -lt "$n" ] && [ $i -lt 60 ]; do sleep 0.1; i=$((i+1)); done; }
 start() {
   rm -f ms.fifo mh.fifo; mkfifo ms.fifo mh.fifo
-  ./server/clip-server --port $PORT --cert "$ROOT/build/testserver/naru-test.crt" --key "$ROOT/build/testserver/naru-test.key" < ms.fifo > out/m-srv.log 2> /dev/null &
+  "$BINDIR/clip-server" --port $PORT --cert "$CERT" --key "$KEY" < ms.fifo > out/m-srv.log 2> /dev/null &
   SRV=$!; exec 3> ms.fifo; sleep 0.4
   $HB $PORT "$1" < mh.fifo > out/m-h.log 2> out/m-h-err.log &
   HAR=$!; exec 4> mh.fifo

@@ -1,6 +1,6 @@
 import XCTest
 import NaruModel
-@testable import NaruMultiMon
+@testable import NaruSession
 
 func entry(_ d: LocalDisplay, _ form: MonitorEntry.Form = .fullScreen, columns: Int = 1, primary: Bool = false,
            w: Double? = nil, h: Double? = nil) -> MonitorEntry {

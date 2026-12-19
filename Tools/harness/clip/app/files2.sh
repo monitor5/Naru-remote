@@ -3,11 +3,11 @@
 # file helper is hard-wired to it): the user's pasteboard is saved first (to a private temp
 # dir, deleted afterwards) and restored on exit; the script prints which types came back.
 # usage: app/files2.sh [appclient-binary]
-HERE="$(cd "$(dirname "$0")/.." && pwd)"; cd "$HERE"
-. app/lib.sh
-BIN=${1:-app/appclient}
+. "$(dirname "$0")/../env.sh"; cd "$WORK"
+. "$CLIP/app/lib.sh"
+BIN=${1:-$BINDIR/appclient}
 unset NARU_CLIP_PASTEBOARD; export NARU_CLIP_PREFETCH=never
-PA=${PORT:-34047}; PB2=$((PA+1))
+PA=${PORT:-35217}; PB2=$((PA+1))
 SAVE=$(mktemp -d)
 "$PBT" general types > "$SAVE.types"
 "$PBT" general save "$SAVE/g" >/dev/null || { echo "cannot save the general pasteboard"; exit 1; }

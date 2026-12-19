@@ -1,12 +1,13 @@
 import AppKit
 import XCTest
-@testable import HostSetupCore
+@testable import NaruSession
 @testable import NaruModel
+@testable import NaruModelTests  // SimHost, the optimizer's simulated Windows PC
 
-/// The optimizer agent's fixtures (build/optimizer-tests/Tests/HostTuningTests/Fixtures).
+/// The optimizer's fixtures (Tests/NaruModelTests/Fixtures).
 func optimizerFixture(_ name: String) -> [String: Any] {
     let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        .appendingPathComponent("../../../optimizer-tests/Tests/HostTuningTests/Fixtures/\(name).json").standardized
+        .appendingPathComponent("../../NaruModelTests/Fixtures/\(name).json").standardized
     return try! JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
 }
 

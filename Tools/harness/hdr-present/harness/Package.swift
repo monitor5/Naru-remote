@@ -18,7 +18,8 @@ let package = Package(
         .target(name: "NaruModel", path: "Sources/NaruModel"),
         .target(name: "NaruSession", dependencies: ["NaruRDP", "NaruModel"], path: "Sources/NaruSession"),
         .target(name: "HDRFeed", dependencies: ["NaruRDP", "FreeRDP"], path: "Sources/HDRFeed",
-                cSettings: [.unsafeFlags(["-Wno-deprecated-declarations", "-I", here + "/Sources/NaruRDP", "-I", here + "/Sources/NaruRDP/include"])]),
+                cSettings: [.unsafeFlags(["-Wno-deprecated-declarations", "-I", here + "/Sources/NaruRDP/include"]
+                    + ["session", "input", "graphics", "clipboard", "channels"].flatMap { ["-I", here + "/Sources/NaruRDP/" + $0] })]),
         .executableTarget(name: "HDRPresent", dependencies: ["NaruSession", "NaruModel", "NaruRDP", "HDRFeed"], path: "Sources/HDRPresent"),
     ]
 )

@@ -1,5 +1,5 @@
 import XCTest
-@testable import NaruMultiMon
+@testable import NaruSession
 
 /// MonitorEngineBridge: RemoteLayout -> engine monitors, report mapping, the live-layout heuristic
 /// from the real Windows 11 host (multimon.md §6).

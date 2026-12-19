@@ -1,9 +1,10 @@
-/* Standalone test of the input safety logic (Sources/NaruRDP/naru_input.c): no network, no
- * FreeRDP library (headers only). Build + run: build/liveness/input-test/run.sh */
+/* Unit tests of the input safety logic (Sources/NaruRDP/input/naru_input.c): no network.
+ * Run by Tests/NaruRDPTests (swift test --filter NaruRDPTests). */
 #include <stdio.h>
 #include <string.h>
 #include <freerdp/input.h>
 #include "naru_input.h"
+#include "NaruRDPTestCases.h"
 
 static int fails = 0, checks = 0;
 #define CHECK(c) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); } } while (0)
@@ -18,8 +19,9 @@ static void reset(void) { memset(&q, 0, sizeof(q)); }
 static uint32_t count_type(bool (*p)(const naru_cmd*)) { uint32_t n = 0; for (uint32_t i = 0; i < q.count; i++) if (p(&q.ring[(q.head + i) % NARU_CMD_CAPACITY])) n++; return n; }
 static bool is_mv(const naru_cmd* c) { return c->type == NARU_CMD_MOUSE && c->flags == PTR_FLAGS_MOVE; }
 
-int main(void)
+int naru_test_input_ring(int* out_checks)
 {
+	fails = 0; checks = 0;
 	/* classification */
 	naru_cmd c = key(0x1E, false); CHECK(naru_cmd_is_release(&c));
 	c = key(0x1E, true); CHECK(!naru_cmd_is_release(&c));
@@ -112,5 +114,6 @@ int main(void)
 	naru_input_sent_free(st);
 
 	printf("%d checks, %d failures\n", checks, fails);
-	return fails ? 1 : 0;
+	*out_checks = checks;
+	return fails;
 }

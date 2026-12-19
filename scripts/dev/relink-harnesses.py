@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Repair the harness symlinks under build/ after files move inside Sources/, Tools/ or Tests/.
+"""Repair the harness symlinks under Tools/harness/ and build/ after files move inside Sources/, Tools/ or Tests/.
 A dangling link is pointed at the file (or directory) of the same name; ambiguous or missing
 names are reported and left alone. Usage: scripts/dev/relink-harnesses.py [--dry-run]"""
 import os, sys
@@ -8,10 +8,18 @@ dry = "--dry-run" in sys.argv
 index = {}
 for top in ("Sources", "Tools", "Tests"):
     for d, dirs, files in os.walk(os.path.join(root, top)):
+        # the harnesses' own links and build output are not targets
+        dirs[:] = [x for x in dirs if not x.startswith(".build")]
         for n in dirs + files:
-            index.setdefault(n, []).append(os.path.join(d, n))
+            if not os.path.islink(os.path.join(d, n)):
+                index.setdefault(n, []).append(os.path.join(d, n))
 fixed = bad = 0
-for d, dirs, files in os.walk(os.path.join(root, "build")):
+def walk_links():
+    for top in ("Tools/harness", "build"):
+        for d, dirs, files in os.walk(os.path.join(root, top)):
+            dirs[:] = [x for x in dirs if not x.startswith(".build") and not x.startswith(("freerdp", "deps"))]
+            yield d, dirs, files
+for d, dirs, files in walk_links():
     dirs[:] = [x for x in dirs if not x.startswith(".build") and not x.startswith(("freerdp", "deps"))]
     for n in list(dirs) + files:
         p = os.path.join(d, n)

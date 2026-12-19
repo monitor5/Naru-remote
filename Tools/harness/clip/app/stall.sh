@@ -1,13 +1,13 @@
 #!/bin/bash
 # UI stall while another process pastes remote data that the server is slow to deliver.
 # usage: app/stall.sh [appclient-binary]   (app/appclient-orig = the bridge before hardening)
-# Named pasteboard only. Ports 34041.
-HERE="$(cd "$(dirname "$0")/.." && pwd)"; cd "$HERE"
-. app/lib.sh
-BIN=${1:-app/appclient}
+# Named pasteboard only. Ports 35211.
+. "$(dirname "$0")/../env.sh"; cd "$WORK"
+. "$CLIP/app/lib.sh"
+BIN=${1:-$BINDIR/appclient}
 PB=naru-clip-stall-$$
 export NARU_CLIP_PASTEBOARD=$PB NARU_CLIP_PREFETCH=${NARU_CLIP_PREFETCH:-never}
-PORT=${PORT:-34041}
+PORT=${PORT:-35211}
 srv_start A $PORT 5
 app_start $BIN
 echo "== $BIN (prefetch=$NARU_CLIP_PREFETCH)"

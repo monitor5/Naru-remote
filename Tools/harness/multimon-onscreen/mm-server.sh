@@ -2,9 +2,10 @@
 # Multi-monitor test server: the private shadow test bench (patches/testbench/0001+0002+0003) in
 # build/freerdp-testbench-mm, bound to 127.0.0.1.
 #   mm-server.sh PORT [--single] [--max-monitors N] [--area-factor A] [--codec progressive|all] [--log LEVEL]
+#   PFPS / PMOTION env: pattern fps (default 30) / motion (small|full)
 #   --single: stock behaviour (follows only the primary) = the fallback case
 set -euo pipefail
-ROOT="/Users/gim-uhyeon/Documents/projectfolder/2025-2026/Naru-remote"
+ROOT="$(cd "$(dirname "$(readlink -f "$0")")/../../.." && pwd)"
 BIN="$ROOT/build/freerdp-testbench-mm/server/shadow/cli/freerdp-shadow-cli"
 PORT="$1"; shift
 MULTI=1 MAXMON="" AREA="" CODEC=progressive LOG=INFO SIZE=1920x1080
@@ -17,7 +18,7 @@ case "$CODEC" in
   progressive) ARGS+=(-gfx-avc444 -gfx-avc420 -gfx-rfx -gfx-planar);;
   all) ;;
 esac
-HOMEDIR="$ROOT/build/multimon-tests/engine/home"; mkdir -p "$HOMEDIR/.config"; cd "$HOMEDIR"
+HOMEDIR="$ROOT/.build-harness/multimon-onscreen/home"; mkdir -p "$HOMEDIR/.config"; cd "$HOMEDIR"
 export HOME="$HOMEDIR" XDG_CONFIG_HOME="$HOMEDIR/.config" WLOG_LEVEL="$LOG"
 export SHADOW_PATTERN_SIZE="$SIZE" SHADOW_PATTERN_FPS=${PFPS:-30} SHADOW_PATTERN_MOTION=${PMOTION:-small} SHADOW_PATTERN_STATS=0
 [ $MULTI = 1 ] && export SHADOW_PATTERN_MULTIMON=1

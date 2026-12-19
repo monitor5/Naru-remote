@@ -1,15 +1,14 @@
 #!/bin/bash
 # Connect / free cycles with clipboard traffic racing the teardown.
 # usage: cycles.sh <harness-binary> [N] [leaks]
-HERE="$(cd "$(dirname "$0")" && pwd)"; cd "$HERE"
-ROOT="$HERE/root"
-PORT=${PORT:-34001}
-HB=${1:-./harness/harness}; N=${2:-30}
+. "$(dirname "$0")/../env.sh"; cd "$WORK"
+PORT=${PORT:-35201}
+HB=${1:-$BINDIR/harness}; N=${2:-30}
 PB=naru-clip-cyc-$$
 export NARU_CLIP_PASTEBOARD=$PB
-PBT=./harness/pbtool
+PBT=$BINDIR/pbtool
 mkdir -p out; rm -f cs.fifo ch.fifo; mkfifo cs.fifo ch.fifo
-./server/clip-server --port $PORT --cert "$ROOT/build/testserver/naru-test.crt" --key "$ROOT/build/testserver/naru-test.key" < cs.fifo > out/cyc-srv.log 2> out/cyc-srv-err.log &
+"$BINDIR/clip-server" --port $PORT --cert "$CERT" --key "$KEY" < cs.fifo > out/cyc-srv.log 2> out/cyc-srv-err.log &
 SRV=$!; exec 3> cs.fifo; sleep 0.5
 $HB $PORT < ch.fifo > out/cyc-h.log 2> out/cyc-h-err.log &
 HAR=$!; exec 4> ch.fifo

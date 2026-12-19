@@ -1,12 +1,11 @@
 #!/bin/bash
 # Remote -> local files through the GENERAL pasteboard (FreeRDP's helper is hard-wired to it).
 # The user's general pasteboard is saved first and restored on exit.
-HERE="$(cd "$(dirname "$0")" && pwd)"; cd "$HERE"
-ROOT="$HERE/root"
-PORT=${PORT:-34002}
-HB=${1:-./harness/harness}
+. "$(dirname "$0")/../env.sh"; cd "$WORK"
+PORT=${PORT:-35202}
+HB=${1:-$BINDIR/harness}
 unset NARU_CLIP_PASTEBOARD
-PBT=./harness/pbtool
+PBT=$BINDIR/pbtool
 mkdir -p out; rm -rf out/gsave out/fsrc out/fdst; mkdir -p out/fsrc out/fdst
 # the user's pasteboard goes to a private temp dir that is deleted after the restore
 SAVE=$(mktemp -d); $PBT general types > "$SAVE.types"
@@ -21,7 +20,7 @@ trap restore EXIT
 head -c 5000000 /dev/urandom > out/fsrc/big.bin
 printf '파일 내용 😀\n' > "out/fsrc/한글이름.txt"
 rm -f fs.fifo fh.fifo; mkfifo fs.fifo fh.fifo
-./server/clip-server --port $PORT --cert "$ROOT/build/testserver/naru-test.crt" --key "$ROOT/build/testserver/naru-test.key" < fs.fifo > out/f-srv.log 2> out/f-srv-err.log &
+"$BINDIR/clip-server" --port $PORT --cert "$CERT" --key "$KEY" < fs.fifo > out/f-srv.log 2> out/f-srv-err.log &
 SRV=$!; exec 3> fs.fifo; sleep 0.5
 $HB $PORT < fh.fifo > out/f-h.log 2> out/f-h-err.log &
 HAR=$!; exec 4> fh.fifo

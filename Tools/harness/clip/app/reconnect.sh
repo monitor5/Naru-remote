@@ -2,12 +2,12 @@
 # App path across auto-reconnects (server `drop` = socket closed without logoff, the client
 # auto-reconnects and the cliprdr channel detaches / attaches again).
 # usage: app/reconnect.sh [appclient-binary] [N reconnects with pending providers, default 50]
-HERE="$(cd "$(dirname "$0")/.." && pwd)"; cd "$HERE"
-. app/lib.sh
-BIN=${1:-app/appclient}; N=${2:-50}
+. "$(dirname "$0")/../env.sh"; cd "$WORK"
+. "$CLIP/app/lib.sh"
+BIN=${1:-$BINDIR/appclient}; N=${2:-50}
 PB=naru-clip-rc-$$
 export NARU_CLIP_PASTEBOARD=$PB NARU_CLIP_PREFETCH=${NARU_CLIP_PREFETCH:-never}
-PORT=${PORT:-34043}
+PORT=${PORT:-35213}
 srv_start A $PORT 5
 app_start $BIN
 connected() { cnt "A STATE S 2" "$OUT/app.log"; }

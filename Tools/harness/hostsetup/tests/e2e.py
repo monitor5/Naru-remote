@@ -1,25 +1,26 @@
 #!/usr/bin/env python3
 """End-to-end tests of the host setup runtime against the local test server (never a real host).
 
-  python3 e2e.py [--client PATH] [--port 35310] [test-name-substring ...]
+  python3 e2e.py [--client PATH] [--port 35240] [test-name-substring ...]
 
 hs-server (server/hs-server, input logging + server side of rdpdr) plays the Windows PC: it logs
 every key / unicode event, and this script plays the remote scripts by writing marker files into
 the client's NaruSetup drive with rdpdr IRPs (create / write / close), i.e. through the same
 channel Windows would use. hs-client runs the real runtime (HostSetupCore) on the real facade.
-Prints RESULT lines; exit status 1 if any failed. Logs: ../logs/<test>/.
+Prints RESULT lines; exit status 1 if any failed. Logs: <repo>/.build-harness/hostsetup/logs/<test>/.
 """
 import os, queue, subprocess, sys, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PKG = os.path.dirname(HERE)
-R = os.path.abspath(os.path.join(PKG, "..", ".."))
-SERVER = os.path.join(PKG, "server", "hs-server")
-CLIENT = os.path.join(R, ".build-hostsetup-tests", "debug", "hs-client")
+R = os.path.abspath(os.path.join(PKG, "..", "..", ".."))
+OUT = os.environ.get("HS_OUT", os.path.join(R, ".build-harness", "hostsetup"))
+SERVER = os.environ.get("HS_SERVER", os.path.join(OUT, "hs-server"))
+CLIENT = os.path.join(OUT, "debug", "hs-client")
 CERT = os.path.join(R, "build", "testserver", "naru-test.crt")
 KEY = os.path.join(R, "build", "testserver", "naru-test.key")
-SCRATCH = os.environ.get("HS_SCRATCH", "/private/tmp/claude-501/s/040464070820/scratchpad/hostsetup")
-PORT = 35310
+SCRATCH = os.environ.get("HS_SCRATCH", os.path.join(OUT, "scratch"))
+PORT = 35240
 args = sys.argv[1:]
 if "--client" in args:
     i = args.index("--client"); CLIENT = args[i + 1]; del args[i:i + 2]
@@ -116,7 +117,7 @@ class Proc:
 class Rig:
     def __init__(self, name, port, server_flags=(), client_flags=()):
         self.name = name
-        self.logs = os.path.join(PKG, "logs", name)
+        self.logs = os.path.join(OUT, "logs", name)
         os.makedirs(self.logs, exist_ok=True)
         self.base = os.path.join(SCRATCH, "e2e-shares", name)
         os.makedirs(self.base, exist_ok=True)

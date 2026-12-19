@@ -4,7 +4,7 @@ let package = Package(
     name: "interp",
     platforms: [.macOS(.v14)],
     targets: [
-        // Interpolation/ is copied verbatim into Naru's Sources/NaruSession/Interpolation.
+        // Sources/interp-harness/Interpolation -> Sources/NaruSession/Render/Interpolation (symlink). Run: ./run.sh
         .executableTarget(name: "interp-harness", path: "Sources/interp-harness"),
     ]
 )

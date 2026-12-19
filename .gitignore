@@ -1,4 +1,4 @@
-# build products
+# build products (.build-harness/ holds the harness builds, logs and scratch of scripts/test.sh)
 .build*/
 dist/
 .DS_Store
@@ -8,7 +8,8 @@ dist/
 vendor/
 Frameworks/FreeRDP.xcframework/
 
-# build/ holds 10 GB of build trees; only notes, host tools and test-harness sources are kept
+# build/ holds 10 GB of build trees. Maintained tests live in Tests/ (swift test) and Tools/harness/;
+# the build/*-tests and build/perf sources kept here are older experiments (history)
 build/*
 !build/perf/
 build/perf/**
@@ -17,15 +18,6 @@ build/perf/**
 !build/perf/**/*.sh
 !build/perf/**/*.py
 !build/perf/**/*.md
-!build/liveness/
-build/liveness/**
-!build/liveness/**/
-!build/liveness/**/*.sh
-!build/liveness/**/*.c
-!build/liveness/**/*.h
-!build/liveness/**/*.py
-!build/liveness/**/*.md
-!build/liveness/**/*.swift
 !build/audio-tests/
 build/audio-tests/**
 !build/audio-tests/**/
@@ -139,5 +131,10 @@ Tools/winhost/*
 docs/handoff/*
 !docs/handoff/*.md
 
-# test data
+# tests: sources, fixtures and golden files are tracked; outputs go to .build*/ (ignored above)
 !Tests/**
+# test harnesses (Tools/harness/<name>/run.sh): everything is source; outputs go to .build-harness/
+Tools/harness/**/.build*/
+Tools/harness/**/logs/
+Tools/harness/**/out/
+Tools/harness/**/*.log

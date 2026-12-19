@@ -1,5 +1,5 @@
 import XCTest
-@testable import NaruMultiMon
+@testable import NaruSession
 
 /// The real arrangement of the test Mac (2026-12-17), from NSScreen/CoreGraphics:
 /// built-in Retina XDR 2056x1329 pt @2x 120 Hz (main, notch inset 38 pt),

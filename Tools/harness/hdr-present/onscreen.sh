@@ -11,16 +11,16 @@
 # drawables reach the display, the presented drawable matches the float64 reference within 1 PQ code,
 # a move to the SDR display switches the view to the sRGB layer and back. What it cannot check: the
 # compositor's own tone mapping (not readable); look at the window during the 8-s hold.
-# Results: build/hdr-tests/onscreen/run.log, onscreen-shot.png (an SDR screenshot, for eyes only).
+# Results: <repo>/.build-harness/hdr-present/onscreen/run.log, onscreen-shot.png (an SDR screenshot, for eyes only).
 set -u
-ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
-T="$ROOT/build/hdr-tests"; O="$T/onscreen"
+H="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$H/../../.." && pwd)"
+OUT="$ROOT/.build-harness/hdr-present"; O="$OUT/onscreen"; mkdir -p "$O"
 locked=$("$ROOT/scripts/screen-locked.sh")
-if [ "$locked" != "0" ]; then echo "The screen is locked (or the lock state is unknown): not running."; exit 2; fi
-mkdir -p "$O/dump"
-[ -x "$T/bin/colourtest-cur" ] || sh "$T/mk-colourtest.sh" "$ROOT/Frameworks/FreeRDP.xcframework" "$T/bin/colourtest-cur" || exit 1
-"$T/bin/colourtest-cur" dump "$O/dump" 640 360 > /dev/null || exit 1
-H="$T/present/harness"
-swift build --package-path "$H" --scratch-path "$H/.build" 2>&1 | grep -E "error:|Build complete" || exit 1
-WATCHDOG=60 "$H/.build/debug/HDRPresent" "$O/dump" onscreen 2>&1 | grep -E "^\[" | tee "$O/run.log"
-rm -rf "$O/dump"
+if [ "$locked" != "0" ]; then echo "The screen is locked (or the lock state is unknown): not running."; echo "FAIL hdr-present-onscreen screen locked"; exit 2; fi
+trap 'pkill -f "^$OUT/harness/debug/HDRPresent" 2>/dev/null; rm -rf "$O/dump"' EXIT INT TERM
+mkdir -p "$O/dump"; CT="$OUT/colourtest"
+[ -x "$CT" ] || bash "$H/colourtest/mk-colourtest.sh" "$ROOT/Frameworks/FreeRDP.xcframework" "$CT" || exit 1
+"$CT" dump "$O/dump" 640 360 > /dev/null || exit 1
+swift build --package-path "$H/harness" --scratch-path "$OUT/harness" 2>&1 | grep -E "error:|Build complete" || exit 1
+WATCHDOG=60 "$OUT/harness/debug/HDRPresent" "$O/dump" onscreen 2>&1 | grep -E "^\[" | tee "$O/run.log"
+grep -q "RESULT [0-9]* passed, 0 failed" "$O/run.log" && echo "PASS hdr-present-onscreen" || { echo "FAIL hdr-present-onscreen"; exit 1; }

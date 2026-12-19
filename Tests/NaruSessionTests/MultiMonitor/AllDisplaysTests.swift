@@ -1,6 +1,6 @@
 import XCTest
 import NaruModel
-@testable import NaruMultiMon
+@testable import NaruSession
 
 // "All displays" (MonitorMode.all): one full-screen remote monitor per connected display,
 // hot-plug follows the hardware; .multi keeps using only displays with an entry.

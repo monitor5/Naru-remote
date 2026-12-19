@@ -1,16 +1,15 @@
 #!/bin/bash
 # Loopback test: clip-server <-> harness (NaruRDP) on a named pasteboard.
 # usage: loop.sh [harness-binary]
-HERE="$(cd "$(dirname "$0")" && pwd)"; cd "$HERE"
-ROOT="$HERE/root"
-PORT=${PORT:-34000}
-HB=${1:-./harness/harness}
+. "$(dirname "$0")/../env.sh"; cd "$WORK"
+PORT=${PORT:-35200}
+HB=${1:-$BINDIR/harness}
 PB=naru-clip-test-$$
 export NARU_CLIP_PASTEBOARD=$PB
-PBT=./harness/pbtool
+PBT=$BINDIR/pbtool
 rm -rf out; mkdir -p out
 rm -f s.fifo h.fifo; mkfifo s.fifo h.fifo
-./server/clip-server --port $PORT --cert "$ROOT/build/testserver/naru-test.crt" --key "$ROOT/build/testserver/naru-test.key" < s.fifo > out/srv.log 2> out/srv-err.log &
+"$BINDIR/clip-server" --port $PORT --cert "$CERT" --key "$KEY" < s.fifo > out/srv.log 2> out/srv-err.log &
 SRV=$!
 exec 3> s.fifo
 sleep 0.5

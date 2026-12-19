@@ -1,7 +1,6 @@
-# Shared helpers for the app/ test scripts (bash). Source after setting HERE (build/clip-tests).
-ROOT="$HERE/root"
-PBT="harness/pbtool"  # relative: the project path has a space
-OUT="out/app"; mkdir -p "$OUT"   # relative: the project path has a space
+# Shared helpers for the app/ test scripts (bash). Source after env.sh, with the cwd at $WORK.
+PBT="$BINDIR/pbtool"
+OUT="out/app"; mkdir -p "$OUT"
 PASS=0; FAIL=0
 ok() { echo "PASS $*"; PASS=$((PASS+1)); }
 bad() { echo "FAIL $*"; FAIL=$((FAIL+1)); }
@@ -10,7 +9,7 @@ bad() { echo "FAIL $*"; FAIL=$((FAIL+1)); }
 srv_start() {
   local tag=$1 port=$2 fd=$3
   rm -f "$OUT/$tag.fifo"; mkfifo "$OUT/$tag.fifo"
-  "$HERE/server/clip-server" --port $port --cert "$ROOT/build/testserver/naru-test.crt" --key "$ROOT/build/testserver/naru-test.key" \
+  "$BINDIR/clip-server" --port $port --cert "$CERT" --key "$KEY" \
     < "$OUT/$tag.fifo" > "$OUT/$tag.log" 2> "$OUT/$tag-err.log" &
   eval "SRVPID_$tag=$!; SRVFD_$tag=$fd"
   eval "exec $fd> \"\$OUT/$tag.fifo\""

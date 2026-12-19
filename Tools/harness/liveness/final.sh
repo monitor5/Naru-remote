@@ -1,9 +1,9 @@
 #!/bin/bash
 # Final scenario matrix (liveness.md). Ports: servers 35410 (HB 1 s, 30 fps, UDP), 35430 (static, no HB),
 # 35440 (NLA, shared test bench binary); relays 3546x.
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../../.."
 export NARU_LIVENESS=1 NARU_LIVENESS_TRACE=${TRACE:-0}
-S=build/liveness/sc.sh
+S=Tools/harness/liveness/sc.sh
 SP=$(cat build/liveness/server-35410.pid)
 $S F01-stall-forever 30 35410 35461 tcp-only '6:{"tcp_stall": true}'
 $S F02-stall-heal 45 35410 35461 tcp-only '6:{"tcp_stall": true}' '30:{"tcp_stall": false}'

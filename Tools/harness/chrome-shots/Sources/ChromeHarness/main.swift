@@ -6,7 +6,7 @@
 //        ChromeHarness behaviour <outdir>
 import AppKit
 import SwiftUI
-@testable import Chrome
+@testable import NaruSession
 
 setlinebuf(stdout)
 let args = CommandLine.arguments

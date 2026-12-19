@@ -1,0 +1,17 @@
+import XCTest
+import NaruRDPTestCases
+
+/// Runs the facade's C/ObjC test cases (Tests/NaruRDPTestCases). Each case prints its own
+/// per-check FAIL lines to stdout; here only the totals are asserted.
+final class NaruRDPTests: XCTestCase {
+    private func run(_ name: String, minChecks: Int, _ body: (UnsafeMutablePointer<Int32>) -> Int32) {
+        var checks: Int32 = 0
+        let failures = body(&checks)
+        XCTAssertEqual(failures, 0, "\(name): \(failures) of \(checks) checks failed (see FAIL lines above)")
+        XCTAssertGreaterThanOrEqual(Int(checks), minChecks, "\(name): fewer checks ran than before the move")
+    }
+
+    func testInputRing() { run("input ring", minChecks: 33, naru_test_input_ring) }
+    func testMonitors() { run("monitors", minChecks: 40, naru_test_monitors) }
+    func testClipConvert() { run("clip convert", minChecks: 184, naru_test_clip_convert) }
+}

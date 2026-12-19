@@ -7,7 +7,7 @@
 #     presentation off / auto on the 120 Hz and 60 Hz panels, with exactness readback;
 #  3. the same with the CPU post-decode path (FREERDP_H264_METAL=0).
 set -uo pipefail
-R="$(cd "$(dirname "$0")/../.." && pwd)"; W="$R/Tools/winhost"; OUT="$R/build/perf/render"
+R="$(cd "$(dirname "$0")/../../.." && pwd)"; W="$R/Tools/winhost"; OUT="$R/build/perf/render"
 LOCK="$W/LOCK"; FIFO="$OUT/winhost.fifo"; mkdir -p "$OUT"
 source "$W/winhost.env"
 until mkdir "$LOCK" 2>/dev/null; do
@@ -26,7 +26,7 @@ for i in $(seq 60); do [ -p "$FIFO" ] && grep -q "ready:" "$OUT/winhost-remote.l
 printf '%s\n' "wait 3" "key win+r" "wait 1.5" 'type cmd /c "for /l %i in (1,1,1200000) do @echo NARU-FPS-TEST %i %i %i %i %i %i %i %i %i %i"' \
   "key enter" "wait 2" "fps 3" "quit" > "$FIFO"
 wait $RP
-H="$R/build/perf/harness/.build/release/RenderHarness"
+H="$R/.build-harness/render/release/RenderHarness"
 common=(host="$WIN_HOST" port="$WIN_PORT" user="$WIN_USER" udp=1 remote=1920x1080 seconds=6 warmup=2)
 NARU_PASS="$WIN_PASS" perl -e 'alarm shift; exec @ARGV' 90 "$H" "${common[@]}" exact=10 \
   batch=off@fast,auto@fast,off@slow,auto@slow label=win-gpu 2>&1 | grep -E "RESULT|FAIL" > "$OUT/winhost-gpu.txt"

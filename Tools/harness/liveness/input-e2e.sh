@@ -1,8 +1,8 @@
 #!/bin/bash
-# Input safety end to end: hs-server (build/hostsetup-tests/server, used as is) logs every key and
+# Input safety end to end: hs-server (Tools/harness/hostsetup/server, used as is) logs every key and
 # mouse-button event it receives. Hold a key + the left button, break the link, release while it is
 # broken, heal; the server must see every down matched by an up. Ports 35450 (server) / 35451 (relay).
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../../.."
 HS=build/liveness/hs-35450.log
 S=scripts/bench/net/liveness-scenario.sh
 RDP=(/sec:tls -gfx /rfx /size:800x600 /network:auto /multitransport:tcp-only)

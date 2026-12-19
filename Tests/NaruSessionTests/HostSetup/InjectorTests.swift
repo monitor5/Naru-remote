@@ -1,5 +1,5 @@
 import XCTest
-@testable import HostSetupCore
+@testable import NaruSession
 
 @MainActor
 final class InjectorTests: XCTestCase {

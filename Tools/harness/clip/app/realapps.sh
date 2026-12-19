@@ -4,11 +4,11 @@
 # pasteboard is saved to a private temp dir first and restored on exit (the script prints
 # which types came back); the whole run takes a few seconds.
 # usage: app/realapps.sh [appclient-binary]
-HERE="$(cd "$(dirname "$0")/.." && pwd)"; cd "$HERE"
-. app/lib.sh
-BIN=${1:-app/appclient}
+. "$(dirname "$0")/../env.sh"; cd "$WORK"
+. "$CLIP/app/lib.sh"
+BIN=${1:-$BINDIR/appclient}
 unset NARU_CLIP_PASTEBOARD; export NARU_CLIP_PREFETCH=${NARU_CLIP_PREFETCH:-always}
-PORT=${PORT:-34050}
+PORT=${PORT:-35220}
 SAVE=$(mktemp -d)
 "$PBT" general types > "$SAVE.types"
 "$PBT" general save "$SAVE/g" >/dev/null || { echo "cannot save the general pasteboard"; exit 1; }

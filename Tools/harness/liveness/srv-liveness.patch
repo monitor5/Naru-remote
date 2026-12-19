@@ -1,0 +1,55 @@
+--- a/server/shadow/Sample/sample_shadow.c	2026-12-17 05:05:13
++++ b/server/shadow/Sample/sample_shadow.c	2026-12-17 21:10:28
+@@ -414,6 +414,9 @@
+ 	const BOOL small = env && (strcmp(env, "small") == 0);
+ 	env = getenv("SHADOW_PATTERN_AUDIO");
+ 	const BOOL audio = env && (atoi(env) != 0);
++	/* liveness tests (build/liveness): a desktop that never changes after its first paint */
++	env = getenv("SHADOW_PATTERN_STATIC");
++	const BOOL staticPattern = env && (atoi(env) != 0);
+ 	UINT32 statsEvery = 5;
+ 	env = getenv("SHADOW_PATTERN_STATS");
+ 	if (env)
+@@ -495,6 +498,8 @@
+ 			continue;
+ 		}
+ 
++		if (staticPattern && !repaint && frame > 0)
++			continue;
+ 		rdpShadowSurface* surface = server->surface;
+ 		frame++;
+ 		RECTANGLE_16 dirty = WINPR_C_ARRAY_INIT;
+--- a/server/shadow/shadow_client.c	2026-12-17 04:01:45
++++ b/server/shadow/shadow_client.c	2026-12-17 21:10:28
+@@ -3400,6 +3400,10 @@
+ 	SHADOW_GFX_STATUS gfxstatus = WINPR_C_ARRAY_INIT;
+ 	BOOL dispTried = FALSE;
+ 	UINT64 outputBlockedSince = 0;
++	/* liveness tests (build/liveness): Heartbeat PDUs like Windows (period 1 s, 8, 12) */
++	const char* hbEnv = getenv("SHADOW_HEARTBEAT_PERIOD");
++	const UINT32 hbPeriod = hbEnv ? (UINT32)atoi(hbEnv) : 0;
++	UINT64 hbLast = 0;
+ 	rdpUpdate* update = nullptr;
+ 
+ 	WINPR_ASSERT(client);
+@@ -3525,11 +3529,20 @@
+ 			timeout = MIN(timeout, SHADOW_OUTPUT_DRAIN_INTERVAL_MS);
+ 		else if (outputBlocked)
+ 			timeout = 0;
++		if (hbPeriod && timeout > 250)
++			timeout = 250;
+ 		status = WaitForMultipleObjects(nCount, events, FALSE, timeout);
+ 
+ 		if (status == WAIT_FAILED)
+ 			goto fail;
+ 
++		if (hbPeriod && client->activated && (GetTickCount64() - hbLast >= hbPeriod * 1000ull))
++		{
++			hbLast = GetTickCount64();
++			if (!freerdp_heartbeat_send_heartbeat_pdu(peer, (BYTE)hbPeriod, 8, 12))
++				WLog_WARN(TAG, "heartbeat send failed");
++		}
++
+ 		if (UpdateEvent && (WaitForSingleObject(UpdateEvent, 0) == WAIT_OBJECT_0))
+ 		{
+ 			/* The UpdateEvent means to start sending current frame. It is

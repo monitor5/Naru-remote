@@ -1,0 +1,1 @@
+../../Tools/harness/hdr-present/colourtest/mk-colourtest.sh

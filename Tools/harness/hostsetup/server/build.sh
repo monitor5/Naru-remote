@@ -3,7 +3,8 @@
 # build/freerdp-server/build.ninja, sfreerdp-server target).
 set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"
-ROOT="${NARU_ROOT:-/Users/gim-uhyeon/Documents/projectfolder/2025-2026/Naru-remote}"
+ROOT="${NARU_ROOT:-$(cd "$HERE/../../../.." && pwd)}"
+OUT="${1:-$ROOT/.build-harness/hostsetup/hs-server}"; mkdir -p "$(dirname "$OUT")"
 B="$ROOT/build/freerdp-server"
 V="$ROOT/vendor/FreeRDP"
 SDK="$(xcrun --show-sdk-path)"
@@ -13,7 +14,7 @@ cc -std=gnu11 -O1 -g -arch arm64 -fsigned-char -Wall -Wno-unused-parameter \
   -DWITH_OPENSSL -DWITH_VERBOSE_WINPR_ASSERT -D_DARWIN_C_SOURCE -D_POSIX_C_SOURCE=200809L \
   -I"$V/winpr/include" -I"$B/winpr/include" -I"$B" -I"$B/include" -I"$V/include" \
   -isystem /opt/homebrew/opt/openssl@3/include \
-  -o "$HERE/hs-server" "$HERE/hs-server.c" \
+  -o "$OUT" "$HERE/hs-server.c" \
   "$B/server/common/libfreerdp-server3.a" \
   "$B/libfreerdp/libfreerdp3.a" \
   "$B/winpr/libwinpr/libwinpr3.a" \
@@ -22,4 +23,4 @@ cc -std=gnu11 -O1 -g -arch arm64 -fsigned-char -Wall -Wno-unused-parameter \
   -framework Carbon -framework VideoToolbox -framework CoreMedia -framework CoreVideo \
   /opt/homebrew/opt/openssl@3/lib/libssl.a /opt/homebrew/opt/openssl@3/lib/libcrypto.a \
   -framework CoreFoundation
-echo "built $HERE/hs-server"
+echo "built $OUT"

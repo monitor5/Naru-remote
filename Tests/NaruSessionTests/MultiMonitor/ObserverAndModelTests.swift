@@ -1,7 +1,7 @@
 import AppKit
 import XCTest
 import NaruModel
-@testable import NaruMultiMon
+@testable import NaruSession
 
 @MainActor
 final class ObserverTests: XCTestCase {

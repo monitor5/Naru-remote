@@ -5,7 +5,7 @@ set -euo pipefail
 D="$(cd "$(dirname "$0")" && pwd)"; R="$(cd "$D/../.." && pwd)"
 XC="${FA_XC:-$R/Frameworks/FreeRDP.xcframework}/macos-arm64"
 S="$D/probe-src"; O="$D/probe-obj"; rm -rf "$S" "$O"; mkdir -p "$S" "$O"
-cp -R "$D/naru-src/." "$S/"; cp "$R/Sources/NaruRDP/naru_frameack.c" "$S/"
+cp -R "$D/naru-src/." "$S/"; cp "$R/Sources/NaruRDP/session/naru_frameack.c" "$S/"
 CF=(-O2 -g -arch arm64 -mmacosx-version-min=14.0 -Wno-deprecated-declarations -I"$S/include" -I"$S" -I"$XC/Headers")
 for f in "$S"/*.c "$S"/*.m "$D/fa-probe.c"; do
   [ -e "$f" ] || continue; ex=(-fno-common); [[ "$f" == *.m ]] && ex=(-fobjc-arc)

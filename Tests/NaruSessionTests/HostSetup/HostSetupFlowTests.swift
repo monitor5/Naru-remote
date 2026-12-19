@@ -1,6 +1,6 @@
 import AppKit
 import XCTest
-@testable import HostSetupCore
+@testable import NaruSession
 
 /// Plays Windows on the Mac side of the share: reacts to a line being run (Enter after the
 /// typed text) by writing the files the real scripts would write, from a background thread,
@@ -75,7 +75,7 @@ final class HostBackedTarget: HostInputTarget {
 let fastConfig = RunnerConfig(minimumSettledTime: 0, runDialogDelay: 0.05, keyGap: 0.002, characterGap: 0.0005)
 
 @MainActor
-final class FlowTests: XCTestCase {
+final class HostSetupFlowTests: XCTestCase {
     func wait(_ seconds: TimeInterval, until: () -> Bool) {
         let end = Date().addingTimeInterval(seconds)
         while !until(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }

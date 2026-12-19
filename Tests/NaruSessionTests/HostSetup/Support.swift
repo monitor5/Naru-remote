@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import HostSetupCore
+@testable import NaruSession
 
 /// A clock that only moves when the test says so.
 @MainActor

@@ -1,7 +1,7 @@
 // swift-tools-version: 5.10
 // SDR presentation regression (hdr.md §6.7): the same synthetic desktop through MetalRenderer +
-// MetalDesktopView, drawables read back and hashed. sdrcheck-base builds the renderer as it was
-// before the HDR presentation step (build/hdr-tests/present/baseline-src), sdrcheck-new the tree.
+// MetalDesktopView, drawables read back and hashed; the hashes must equal expected-hashes.txt, recorded
+// from the renderer as it was before the HDR presentation step (build/hdr-tests/present/sdrcheck-base).
 import PackageDescription
 let fw = ["Accelerate","AppKit","AudioToolbox","AVFoundation","Carbon","CoreAudio","CoreFoundation","CoreGraphics","CoreMedia","CoreVideo","ImageIO","IOKit","PCSC","Security","SystemConfiguration","UniformTypeIdentifiers","VideoToolbox","Metal","IOSurface"]
 let package = Package(

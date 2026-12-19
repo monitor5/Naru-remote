@@ -1,12 +1,11 @@
 #!/bin/bash
 # Large images both ways; disconnect while a paste is waiting for a muted server.
-HERE="$(cd "$(dirname "$0")" && pwd)"; cd "$HERE"
-ROOT="$HERE/root"
-PORT=${PORT:-34004}
-HB=${1:-./harness/harness}
+. "$(dirname "$0")/../env.sh"; cd "$WORK"
+PORT=${PORT:-35204}
+HB=${1:-$BINDIR/harness}
 PB=naru-clip-stress-$$
 export NARU_CLIP_PASTEBOARD=$PB
-PBT=./harness/pbtool
+PBT=$BINDIR/pbtool
 mkdir -p out
 PASS=0; FAIL=0
 ok() { echo "PASS $*"; PASS=$((PASS+1)); }
@@ -37,7 +36,7 @@ open("t/big.dib","wb").write(out)
 EOF
 ls -la t/big.png t/big.dib | awk '{print $5, $9}'
 rm -f ss.fifo sh.fifo; mkfifo ss.fifo sh.fifo
-./server/clip-server --port $PORT --cert "$ROOT/build/testserver/naru-test.crt" --key "$ROOT/build/testserver/naru-test.key" < ss.fifo > out/st-srv.log 2> /dev/null &
+"$BINDIR/clip-server" --port $PORT --cert "$CERT" --key "$KEY" < ss.fifo > out/st-srv.log 2> /dev/null &
 SRV=$!; exec 3> ss.fifo; sleep 0.4
 $HB $PORT < sh.fifo > out/st-h.log 2> out/st-h-err.log &
 HAR=$!; exec 4> sh.fifo

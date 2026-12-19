@@ -1,8 +1,8 @@
 #!/bin/bash
 # Fault scenarios against the heartbeat server (35410, streaming 30 fps AVC420, UDP offered).
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../../.."
 export NARU_LIVENESS=1
-S=build/liveness/sc.sh
+S=Tools/harness/liveness/sc.sh
 SP=$(cat build/liveness/server-35410.pid)
 $S stall-heal tcp-only 45 35410 35411 tcp-only '6:{"tcp_stall": true}' '30:{"tcp_stall": false}'
 $S oneway-s2c 45 35410 35411 tcp-only '6:{"tcp_stall_s2c": true}' '30:{"tcp_stall_s2c": false}'

@@ -87,12 +87,38 @@ let package = Package(
             path: "Tools/naru-remote"
         ),
 
-        // Unit tests (swift test). Fixtures and golden files are read through #filePath.
+        // ---- Tests (swift test; scripts/test.sh runs these plus the loopback suites) ----
+        // Fixtures and golden files are read through #filePath.
         .testTarget(
             name: "NaruModelTests",
             dependencies: ["NaruModel"],
             path: "Tests/NaruModelTests",
             exclude: ["Fixtures", "Golden"]
+        ),
+        // Pure logic of the session layer: multi-monitor geometry/plan, chrome, host setup, keyboard,
+        // interpolation scheduling. Host-setup tests reuse the optimizer's SimHost from NaruModelTests.
+        .testTarget(
+            name: "NaruSessionTests",
+            dependencies: ["NaruSession", "NaruModel", "NaruModelTests"],
+            path: "Tests/NaruSessionTests"
+        ),
+        // C/ObjC unit tests of the facade (input ring, clipboard converters, monitor validation).
+        // The cases are plain C in their own target (they need the facade's internal headers);
+        // NaruRDPTests runs each one as an XCTest.
+        .target(
+            name: "NaruRDPTestCases",
+            dependencies: ["NaruRDP"],
+            path: "Tests/NaruRDPTestCases",
+            cSettings: [
+                .headerSearchPath("../../Sources/NaruRDP/session"), .headerSearchPath("../../Sources/NaruRDP/input"),
+                .headerSearchPath("../../Sources/NaruRDP/clipboard"), .headerSearchPath("../../Sources/NaruRDP/graphics"),
+                .unsafeFlags(["-fobjc-arc", "-Wno-deprecated-declarations"]),
+            ]
+        ),
+        .testTarget(
+            name: "NaruRDPTests",
+            dependencies: ["NaruRDPTestCases"],
+            path: "Tests/NaruRDPTests"
         ),
     ]
 )
