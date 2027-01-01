@@ -141,6 +141,8 @@ final class LibraryViewModel: ObservableObject {
 
     /// Set by the window controller.
     weak var window: NSWindow?
+    /// Asks before a connection described by a link or an opened file is made (tests replace it).
+    lazy var confirmExternal: (ConnectionProfile) -> Bool = { [weak self] in self?.askExternal($0) ?? false }
     /// Set by the quick-connect field once it exists.
     var focusQuickField: (() -> Void)?
     /// Set by the quick-connect field: mirrors a changed `query` into the field at once.
@@ -291,6 +293,7 @@ final class LibraryViewModel: ObservableObject {
                                                     username: typed.username, domain: typed.domain) {
                 target = existing
             } else {
+                if queryIsLink, !confirmExternal(typed) { return }
                 store.add(typed)
                 target = typed
             }
@@ -305,11 +308,18 @@ final class LibraryViewModel: ObservableObject {
             selection = [id]
             open(profile)
         } else if let typed = typedProfile {
+            // A pasted rdp:// link can carry settings the field does not show.
+            if queryIsLink, !confirmExternal(typed) { return }
             query = ""
             open(typed)
         } else {
             NSSound.beep()
         }
+    }
+
+    private var queryIsLink: Bool {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+            .range(of: "rdp://", options: [.caseInsensitive, .anchored]) != nil
     }
 
     // MARK: - Sessions
@@ -648,6 +658,9 @@ final class LibraryViewModel: ObservableObject {
                 profile = existing
                 messages.append(L10n.importReused(existing.displayName))
             } else {
+                // Opened from outside (Finder, browser download): nothing is saved or connected
+                // until the user agrees. A saved connection above keeps its own settings.
+                if connect, !confirmExternal(profile) { continue }
                 store.add(profile)
                 var summary = L10n.importSummary(profile.displayName, result.recognizedCount, result.unknownCount)
                 if !result.remarks.isEmpty { summary += " " + result.remarks.joined(separator: " ") }
@@ -750,6 +763,38 @@ final class LibraryViewModel: ObservableObject {
 
     func clearStatus() {
         status = nil
+    }
+
+    /// Opens the connection an `rdp://` link describes, after asking: any web page can offer one.
+    func openExternal(_ profile: ConnectionProfile) {
+        if confirmExternal(profile) { open(profile) }
+    }
+
+    /// What the user is agreeing to: account, gateway, shared devices, extra options.
+    static func externalDetails(_ profile: ConnectionProfile) -> String {
+        var lines = [L10n.externalMessage, ""]
+        if !profile.accountLabel.isEmpty { lines.append(L10n.externalUser(profile.accountLabel)) }
+        if profile.gateway.enabled { lines.append(L10n.externalGateway(profile.gateway.host)) }
+        let r = profile.redirection
+        let devices = [(r.clipboard, L10n.fieldClipboard), (r.microphone, L10n.fieldMicrophone),
+                       (r.camera, L10n.fieldCamera), (r.printers, L10n.fieldPrinters),
+                       (r.smartCards, L10n.fieldSmartCards)].filter(\.0).map(\.1)
+        if !devices.isEmpty { lines.append(L10n.externalDevices(devices.joined(separator: ", "))) }
+        let extra = profile.extraArguments.split(whereSeparator: \.isNewline).joined(separator: " ")
+        if !extra.isEmpty { lines.append(L10n.externalOptions(extra.count > 300 ? extra.prefix(300) + "…" : extra)) }
+        return lines.joined(separator: "\n")
+    }
+
+    private func askExternal(_ profile: ConnectionProfile) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = L10n.externalTitle(profile.address)
+        alert.informativeText = Self.externalDetails(profile)
+        // Return cancels: a stray key press must not accept a connection the user did not start.
+        alert.addButton(withTitle: L10n.actionCancel)
+        alert.addButton(withTitle: L10n.actionConnect)
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     func presentAlert(title: String, message: String) {

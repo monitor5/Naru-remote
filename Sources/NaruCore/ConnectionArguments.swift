@@ -78,7 +78,12 @@ public enum ConnectionArguments {
         // --- gateway -----------------------------------------------------------------
         let gw = profile.gateway
         if gw.enabled, !gw.host.trimmingCharacters(in: .whitespaces).isEmpty {
-            var parts = ["g:\(gw.host.trimmingCharacters(in: .whitespaces)):\(gw.port)"]
+            // `/gateway:` is a comma-separated list: a comma or quote in the host (an imported
+            // file) must not add sub-options. The gateway is kept, not skipped: a bad name fails
+            // to connect, while skipping it would silently connect directly.
+            let gwHost = gw.host.trimmingCharacters(in: .whitespaces)
+                .replacingOccurrences(of: ",", with: "_").replacingOccurrences(of: "\"", with: "_")
+            var parts = ["g:\(gwHost):\(gw.port)"]
             switch gw.transport {
             case .auto: parts.append("type:auto")
             case .http: parts.append("type:http")

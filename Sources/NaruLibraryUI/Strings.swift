@@ -96,6 +96,9 @@ enum L10n {
     static var importRemarkDrives: String {
         tr("import.remark.drives", "Windows drive redirection was noted; add shared folders in Devices & Audio.")
     }
+    static func importRemarkUnsafeValue(_ key: String) -> String {
+        tr("import.remark.unsafeValue", "The value of “%@” was ignored because it contains a comma.", key)
+    }
     static func importNoteDrives(_ drives: String) -> String {
         tr("import.note.drives", "The imported .rdp file redirected drives: %@ (add shared folders manually).", drives)
     }
@@ -209,6 +212,16 @@ enum L10n {
     static func alertBadLinkMessage(_ link: String) -> String {
         tr("alert.badLink.message", "“%@” does not name a computer to connect to.", link)
     }
+
+    // MARK: Confirming a link or an opened .rdp file
+    static func externalTitle(_ address: String) -> String { tr("external.title", "Connect to “%@”?", address) }
+    static var externalMessage: String {
+        tr("external.message", "A link or file asked to open this connection. Connect only if you trust where it came from.")
+    }
+    static func externalUser(_ user: String) -> String { tr("external.user", "User: %@", user) }
+    static func externalGateway(_ host: String) -> String { tr("external.gateway", "Gateway: %@", host) }
+    static func externalDevices(_ list: String) -> String { tr("external.devices", "The remote computer can use: %@", list) }
+    static func externalOptions(_ list: String) -> String { tr("external.options", "Extra options: %@", list) }
 
     // MARK: Editor
     static var editorSection: String { tr("editor.section", "Section") }

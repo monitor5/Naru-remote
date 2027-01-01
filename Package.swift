@@ -114,6 +114,12 @@ let package = Package(
             dependencies: ["NaruSession", "NaruCore", "NaruHostTuning", "NaruHostTuningTests"],
             path: "Tests/NaruSessionTests"
         ),
+        // Library logic: .rdp / rdp:// import and the confirmation before connecting.
+        .testTarget(
+            name: "NaruLibraryUITests",
+            dependencies: ["NaruLibraryUI", "NaruCore"],
+            path: "Tests/NaruLibraryUITests"
+        ),
         // Renderer logic without the engine (no FreeRDP link): region math (RectSet, catchUp,
         // painted coverage) and the interpolation schedule.
         .testTarget(

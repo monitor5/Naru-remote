@@ -82,6 +82,16 @@ package whose `NaruModel`/`NaruLibraryUI` targets are symlinks to the real sourc
   editor tab (+ bottom of Keyboard and Advanced), new-connection editor, group prompt, settings,
   empty library — in light/dark and en/ko. Best ones: `docs/handoff/shots/library-*.png`.
 
+## Links and .rdp files are untrusted
+
+- `open(rdpLink:)`, `open(urls:)` and an `rdp://` link pasted in the quick field ask first
+  (`LibraryViewModel.confirmExternal`): address, user, gateway, shared devices, extra options.
+  Return cancels. Declined: nothing is saved or connected. A file matching a saved connection
+  uses the saved settings and does not ask; plain import (⌘O) does not connect, so it does not ask.
+- Values from a file that go into comma-separated FreeRDP options (`/app:`, `/kerberos:`,
+  `/gateway:`) must not contain a comma: it would add sub-options such as `pkcs11-module:`.
+- Tests: `Tests/NaruLibraryUITests/ExternalOpenTests.swift`.
+
 ## Not verified
 
 - Real Keychain (`KeychainCredentialStore`) — deliberately not touched.
