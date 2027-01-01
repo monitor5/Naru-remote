@@ -34,7 +34,7 @@ WITH_LIBUSB=0; [ "$WITH_URBDRC" = ON ] && WITH_LIBUSB=1
 # AV1 in the graphics pipeline (FreeRDP's RDPGFX extension; only FreeRDP-based servers send it,
 # Windows does not). Decoder: dav1d, static from build-deps.sh (WITH_AV1=1), plus VideoToolbox
 # first on Macs with AV1 hardware (M3 and later). Export WITH_GFX_AV1=ON to build it in
-# (default OFF until the orchestrator merges it; see build/handoff/codec-verification.md).
+# (default OFF until the orchestrator merges it; see docs/handoff/codec-verification.md).
 WITH_GFX_AV1="${WITH_GFX_AV1:-OFF}"
 WITH_AV1_DEPS=0; [ "$WITH_GFX_AV1" = ON ] && WITH_AV1_DEPS=1
 ARCH="$ARCH" DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET" WITH_LIBUSB="$WITH_LIBUSB" WITH_AV1="$WITH_AV1_DEPS" "$ROOT/scripts/build-deps.sh" >/dev/null

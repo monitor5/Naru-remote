@@ -15,7 +15,7 @@ RELAY = os.path.join(ROOT, "scripts", "bench", "relay.py")
 OUT = os.environ.get("NARU_BENCH_OUT", os.path.join(ROOT, "build", "bench"))
 RAW = os.path.join(OUT, "raw")
 CONFIG = os.path.join(OUT, "config")
-# the app's own default graphics options (Sources/NaruModel/ConnectionArguments.swift, codec auto)
+# the app's own default graphics options (Sources/NaruCore/ConnectionArguments.swift, codec auto)
 APP_GFX = ["/bpp:32", "/gfx:AVC444:on,AVC420:on,progressive:on,RFX:on", "/network:auto"]
 # ports: NARU_BENCH_PORT (server), +1 (relay). Default 34320 keeps clear of other test servers.
 SPORT = int(os.environ.get("NARU_BENCH_PORT", "34320"))
@@ -23,7 +23,7 @@ RPORT = SPORT + 1
 # The server's H.264 encoder: VideoToolbox hardware in its default (pipelined) mode. The test
 # server's own default, FREERDP_VT_LOW_LATENCY=1, gets a *software* encoder that drops frames when
 # it falls behind; with AVC444 that corrupts the picture for the rest of the session (see
-# build/handoff/bench.md). NARU_BENCH_VT=lowlatency restores it.
+# docs/handoff/bench.md). NARU_BENCH_VT=lowlatency restores it.
 VT_OPTS = [] if os.environ.get("NARU_BENCH_VT") == "lowlatency" else ["--vt-pipelined"]
 SIZES = os.environ.get("NARU_BENCH_SIZES", "1920x1080,2560x1440,3840x2160").split(",")
 CODECS = ["avc444", "avc420", "progressive", "rfx", "legacy"]

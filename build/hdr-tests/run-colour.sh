@@ -1,5 +1,5 @@
 #!/bin/bash
-# Colour / HDR engine tests for FreeRDP patch 0011 (build/handoff/hdr.md). Reruns everything:
+# Colour / HDR engine tests for FreeRDP patch 0011 (docs/handoff/hdr.md). Reruns everything:
 #   build/hdr-tests/run-colour.sh [quick]
 # 1. SDR regression: 8-bit HEVC variants (Windows-like labels) decoded by the current engine
 #    (Frameworks/) and the staged one, GPU and CPU post-decode path: per-stream hashes must match;

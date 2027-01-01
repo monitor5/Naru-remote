@@ -1,11 +1,12 @@
-// Host setup runtime: executes HostTuning.Flow's effects (NaruModel, build/handoff/optimizer.md)
+// Host setup runtime: executes HostTuning.Flow's effects (NaruHostTuning, docs/handoff/optimizer.md)
 // against a session — files into the exchange folder, Run-dialog lines through the injector,
 // marker files through the watcher, the manual path through the clipboard — and feeds the
 // outcomes back to the flow as events. No AppKit windows here (the controller does those through
 // `HostTuningRuntimeHost`), so the whole flow runs in the tests against a simulated host.
 
 import Foundation
-import NaruModel
+import NaruCore
+import NaruHostTuning
 
 @MainActor
 protocol HostTuningRuntimeHost: AnyObject {

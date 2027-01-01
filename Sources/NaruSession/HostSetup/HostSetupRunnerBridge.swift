@@ -1,5 +1,6 @@
 import AppKit
-import NaruModel
+import NaruCore
+import NaruHostTuning
 
 /// `SessionHub.shared.hostTuning`: lets the settings UI (NaruLibraryUI) start the optimizer in a
 /// connected session of a profile without importing the session layer.

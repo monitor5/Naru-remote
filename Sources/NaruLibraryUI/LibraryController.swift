@@ -1,5 +1,5 @@
 import AppKit
-import NaruModel
+import NaruCore
 import SwiftUI
 
 /// The library's public face: the app target calls exactly this.
@@ -62,7 +62,7 @@ public final class LibraryController {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    /// Handles files opened via Finder / `open` (.rdp): import and connect immediately.
+    /// Handles files opened via Finder / `open` (.rdp): asks, then imports and connects.
     public func open(urls: [URL]) {
         install()
         let imported = model.importFiles(urls, connect: true)
@@ -70,7 +70,7 @@ public final class LibraryController {
         if imported.isEmpty { showWindow() }
     }
 
-    /// Handles `rdp://` URLs. The connection is transient (not saved); passwords are never
+    /// Handles `rdp://` URLs, after asking. The connection is transient (not saved); passwords are never
     /// taken from a link.
     public func open(rdpURL: URL) {
         open(rdpLink: rdpURL.absoluteString)
@@ -87,7 +87,9 @@ public final class LibraryController {
             model.presentAlert(title: L10n.alertBadLinkTitle, message: L10n.alertBadLinkMessage(rdpLink))
             return
         }
-        model.open(profile)
+        model.openExternal(profile)
+        // Declined with nothing else on screen (the link launched the app): show the library.
+        if SessionHub.shared.activeSessions.isEmpty { showWindow() }
     }
 
     public func newConnection() {

@@ -1,0 +1,1 @@
+Multi-monitor on-screen checks (MMTest against the shadow test bench via mm-server.sh): `./run.sh` builds only, `./run.sh --onscreen` runs (screen unlocked + external display); see docs/handoff/multimon.md.

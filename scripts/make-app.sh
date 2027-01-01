@@ -27,6 +27,8 @@ sed -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$BUILD_NUMBER/" Resources/Info.
 cp Resources/Naru.icns "$APP/Contents/Resources/Naru.icns"
 for l in Resources/*.lproj; do [ -d "$l" ] && cp -R "$l" "$APP/Contents/Resources/"; done
 [ -f THIRD_PARTY_NOTICES.md ] && cp THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"
+# Full licence texts of everything linked or shipped (THIRD_PARTY_NOTICES.md refers to them).
+if [ -d LICENSES ]; then mkdir -p "$APP/Contents/Resources/Licenses" && cp LICENSES/*.txt "$APP/Contents/Resources/Licenses/"; fi
 # SwiftPM resource bundles (if any target declares resources).
 for b in "$(dirname "$BIN")"/*.bundle; do [ -e "$b" ] && cp -R "$b" "$APP/Contents/Resources/"; done
 printf 'APPL????' > "$APP/Contents/PkgInfo"

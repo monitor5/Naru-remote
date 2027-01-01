@@ -4,7 +4,7 @@
 #   remote.sh cmd "<command>" ["<command>" …]
 #   remote.sh log [n]
 set -uo pipefail
-HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"; DIR="$ROOT/build/winhost"
+HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"; DIR="$ROOT/Tools/winhost"
 FIFO="$HERE/remote.fifo"; LOG="$HERE/logs/${LABEL:-remote}.log"; LOCK="$DIR/LOCK"
 case "${1:-}" in
   start)

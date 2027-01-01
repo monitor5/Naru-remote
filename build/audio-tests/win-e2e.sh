@@ -22,6 +22,6 @@ WD=$!
   "key enter" "wait ${POST_WAIT:-6}" "stats" "quit"
 wait $PID
 kill $WD 2>/dev/null
-source "$ROOT/build/winhost/winhost.env"
+source "$ROOT/Tools/winhost/winhost.env"
 sed -i '' "s/$WIN_PASS/****/g" "$HERE/logs/$LABEL.log" "$HERE/logs/$LABEL.log.stderr" 2>/dev/null
 grep -h "NARUDBG\|Opening device\|dsp.audiotoolbox\|same stream\|stats" "$HERE/logs/$LABEL.log" "$HERE/logs/$LABEL.log.stderr" | sed 's/^.*\] - //' | cut -c1-260

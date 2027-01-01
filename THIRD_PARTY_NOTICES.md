@@ -1,18 +1,29 @@
 # Third-Party Notices
 
-Naru statically links the following open-source components. Their licences apply to
-those components only.
+Naru includes the open-source components below. Their licences apply to those components
+only. The full licence texts ship with the app in `Naru.app/Contents/Resources/Licenses/`
+and are in the `LICENSES/` folder of the source tree; the app shows this file under
+**Naru ▸ Third-Party Notices…**.
+
+| Component | Version | Licence | How it is included | Full text |
+|---|---|---|---|---|
+| FreeRDP (with WinPR) | 3.34.2 + patches | Apache-2.0 | statically linked, modified | `FreeRDP-Apache-2.0.txt` |
+| OpenSSL | 3.6.5 | Apache-2.0 | statically linked, unmodified | `OpenSSL-Apache-2.0.txt` |
+| json-c | 0.19 | MIT | statically linked, unmodified | `json-c-MIT.txt` |
+| dav1d | 1.5.5 | BSD-2-Clause | statically linked, unmodified | `dav1d-BSD-2-Clause.txt` |
+| libusb | 1.0.30 | LGPL-2.1-or-later | separate dynamic library, unmodified | `libusb-LGPL-2.1.txt` |
 
 ## FreeRDP 3.34.2 (including WinPR)
 
 - Source: https://github.com/FreeRDP/FreeRDP (tag `3.34.2`)
 - Licence: Apache License, Version 2.0 — https://www.apache.org/licenses/LICENSE-2.0
 - Copyright © the FreeRDP authors and contributors.
-- Modifications: built from the unmodified tag plus the patches in `patches/` of the Naru
-  source tree (each patch file states what it changes). Parts of `Sources/NaruRDP` are
+- Modifications (Apache-2.0 §4b): Naru's engine is **not** the unmodified FreeRDP. It is built
+  from the tag plus the patches in `patches/` of the Naru source tree; `patches/README.md`
+  lists them and each patch file states what it changes. FreeRDP ships no `NOTICE` file. Parts of `Sources/NaruEngine` are
   adapted from FreeRDP's `client/Sample`, `client/SDL` and `client/common` (Apache-2.0).
 
-## OpenSSL 3.x
+## OpenSSL 3.6.5
 
 - Source: https://www.openssl.org/
 - Licence: Apache License, Version 2.0
@@ -20,7 +31,7 @@ those components only.
 
 ## json-c
 
-- Source: https://github.com/json-c/json-c
+- Source: https://github.com/json-c/json-c (tag `json-c-0.19-20260627`)
 - Licence: MIT
 - Copyright © 2009-2012 Eric Haszlakiewicz; Copyright © 2004, 2005 Metaparadigm Pte Ltd.
 
@@ -41,10 +52,19 @@ those components only.
   re-sign the app ad hoc afterwards: `codesign --force --sign - Naru.app`). The corresponding
   source is the release above; on request the Naru project provides it as well.
 
+## dav1d 1.5.5 (AV1 decoding)
+
+- Source: https://code.videolan.org/videolan/dav1d (release `1.5.5`, tarball pinned by SHA-256 in
+  `scripts/build-deps.sh`), unmodified.
+- Licence: BSD 2-Clause
+- Copyright © 2018-2025, VideoLAN and dav1d authors. All rights reserved.
+- Used only when a server offers AV1 and the Mac has no hardware AV1 decoder for the stream.
+
 ## Video decoding
 
-H.264 and HEVC streams are decoded by Apple's VideoToolbox framework, which is part of
-macOS. Naru does not bundle a video codec implementation.
+H.264 and HEVC streams (and AV1 where the Mac supports it) are decoded by Apple's
+VideoToolbox framework, which is part of macOS. The only video decoder Naru bundles is
+dav1d (above). Frame interpolation uses VideoToolbox as well.
 
 ## Trademarks
 

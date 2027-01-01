@@ -1,4 +1,4 @@
-# build products
+# build products (.build-harness/ holds the harness builds, logs and scratch of scripts/test.sh)
 .build*/
 dist/
 .DS_Store
@@ -8,18 +8,9 @@ dist/
 vendor/
 Frameworks/FreeRDP.xcframework/
 
-# build/ holds 10 GB of build trees; only notes, host tools and test-harness sources are kept
+# build/ holds 10 GB of build trees. Maintained tests live in Tests/ (swift test) and Tools/harness/;
+# the build/*-tests and build/perf sources kept here are older experiments (history)
 build/*
-!build/handoff/
-build/handoff/**
-!build/handoff/**/
-!build/handoff/**/*.md
-!build/winhost/
-build/winhost/**
-!build/winhost/**/
-!build/winhost/**/*.sh
-!build/winhost/**/*.py
-!build/winhost/**/*.md
 !build/perf/
 build/perf/**
 !build/perf/**/
@@ -27,15 +18,6 @@ build/perf/**
 !build/perf/**/*.sh
 !build/perf/**/*.py
 !build/perf/**/*.md
-!build/liveness/
-build/liveness/**
-!build/liveness/**/
-!build/liveness/**/*.sh
-!build/liveness/**/*.c
-!build/liveness/**/*.h
-!build/liveness/**/*.py
-!build/liveness/**/*.md
-!build/liveness/**/*.swift
 !build/audio-tests/
 build/audio-tests/**
 !build/audio-tests/**/
@@ -129,9 +111,6 @@ build/redir-tests/**
 
 # never: host credentials, captures of the real desktop, run logs, nested build trees
 *.env
-build/winhost/plans/
-build/winhost/share/
-build/winhost/setup-share/
 build/**/logs/
 build/**/out/
 build/**/.build*/
@@ -141,3 +120,24 @@ build/**/*-build/
 build/**/*-src/
 build/**/vendor/
 build/**/work/
+
+# real-host tools: scripts and README only — never credentials, captures of the desktop, logs, plans
+Tools/winhost/*
+!Tools/winhost/README.md
+!Tools/winhost/*.sh
+!Tools/winhost/*.py
+
+# notes: markdown only (run logs and screenshots stay local)
+docs/handoff/*
+!docs/handoff/*.md
+
+# tests: sources, fixtures and golden files are tracked; outputs go to .build*/ (ignored above)
+!Tests/**
+# test harnesses (Tools/harness/<name>/run.sh): everything is source; outputs go to .build-harness/
+Tools/harness/**/.build*/
+Tools/harness/**/logs/
+Tools/harness/**/out/
+Tools/harness/**/*.log
+
+# agent worktrees
+.claude/worktrees/

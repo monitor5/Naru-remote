@@ -4,7 +4,7 @@ import IOKit.usb
 import NaruModel
 import SwiftUI
 
-// USB device list for the profile editor (USB redirection, see build/handoff/usb.md).
+// USB device list for the profile editor (USB redirection, see docs/handoff/usb.md).
 // IOKit only — the library UI never loads libusb; the session engine does, when a profile
 // actually redirects a device.
 

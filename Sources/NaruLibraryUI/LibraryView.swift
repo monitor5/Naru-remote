@@ -1,5 +1,5 @@
 import AppKit
-import NaruModel
+import NaruCore
 import SwiftUI
 
 /// Root of the library window: sidebar (scopes, groups, tags) + connection list.

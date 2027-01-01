@@ -1,11 +1,11 @@
 /*
  * Multi-monitor sessions: the layout in the connection data, live layouts over Display
- * Control, and what the server really applied. Design: build/handoff/multimon.md §4.
+ * Control, and what the server really applied. Design: docs/handoff/multimon.md §4.
  *
  * The first part (validation, truncation, evaluation) is pure and is compiled on its own by
  * the unit tests in build/multimon-tests/engine (-DNARU_MONITORS_PURE_ONLY).
  *
- * Threading (same rules as naru_session.c, build/handoff/engine.md):
+ * Threading (same rules as naru_session.c, docs/handoff/engine.md):
  *  - set_monitors writes settings before the protocol thread exists;
  *  - set_monitor_layout only copies into s->mon.pending under s->cmd.lock and wakes the
  *    protocol thread, which sends it in naru_monitors_drain() under disp_lock;

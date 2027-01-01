@@ -1,5 +1,5 @@
 import Foundation
-import NaruModel
+import NaruCore
 
 /// Parses what people type into the quick-connect field:
 /// `host`, `host:port`, `user@host`, `DOMAIN\user@host`, `user@corp.example@host:3390`,

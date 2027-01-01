@@ -1,6 +1,6 @@
 # Bad-network test rig (no sudo)
 
-These scripts are the permanent home of the research rig from `build/research-engine/` (roadmap WP0). The originals there are kept. Everything runs in user space: a TCP+UDP relay sits between the client (`naru-probe`) and a local test server, and degrades the "link" on command. Results go to `build/liveness/out/` and `build/net-bench/`. Design notes and measurements are in `build/handoff/liveness.md`.
+These scripts are the permanent home of the research rig from `build/research-engine/` (roadmap WP0). The originals there are kept. Everything runs in user space: a TCP+UDP relay sits between the client (`naru-probe`) and a local test server, and degrades the "link" on command. Results go to `build/liveness/out/` and `build/net-bench/`. Design notes and measurements are in `docs/handoff/liveness.md`.
 
 | File | What it does |
 |---|---|

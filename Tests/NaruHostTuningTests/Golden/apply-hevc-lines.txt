@@ -1,0 +1,2 @@
+elevated cmd /c \\tsclient\Naru-Setup\apply.cmd
+elevated cmd /c reg add "HKLM\System\CurrentControlSet\Control\Terminal Server" /v AllowReverseConnectGraphicsCaps /t REG_DWORD /d 1 /f & reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services" /v HEVCModePreferred /t REG_DWORD /d 1 /f

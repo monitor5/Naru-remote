@@ -13,7 +13,7 @@ cp "$ROOT/Package.swift" "$WORK/pkg/"
 [ -n "${FACADE_DIR:-}" ] && rsync -a --delete "$FACADE_DIR/" "$WORK/pkg/Sources/NaruRDP/"
 # test copy only: naru-remote log level from $NARU_LOG (1 = errors, 3 = info)
 sed -i '' 's/^naru_set_log_level(1)$/naru_set_log_level(Int32(ProcessInfo.processInfo.environment["NARU_LOG"] ?? "1") ?? 1)/' \
-  "$WORK/pkg/Sources/naru-remote/main.swift" 2>/dev/null || true
+  "$WORK/pkg/Tools/naru-remote/main.swift" 2>/dev/null || true
 rm -rf "$WORK/pkg/Frameworks/FreeRDP.xcframework"
 cp -R "$XC" "$WORK/pkg/Frameworks/FreeRDP.xcframework"
 cd "$WORK/pkg" && swift build --product "${PRODUCT:-naru-probe}" "$@" 2>&1 | grep -E "error|warning: unre|Compiling naru|Build complete" | tail -5

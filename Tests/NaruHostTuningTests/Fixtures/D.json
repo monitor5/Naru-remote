@@ -1,0 +1,173 @@
+{
+ "schema": 1,
+ "practice": false,
+ "now": "2026-12-17T10:44:50.1234567Z",
+ "lastBoot": "2026-12-16T23:10:00.0000000Z",
+ "os": {
+  "edition": "Professional",
+  "product": "Windows 10 Pro",
+  "display": "23H2",
+  "build": 22631,
+  "ubr": 2605,
+  "installation": "Client"
+ },
+ "computer": {
+  "name": "MINI-D",
+  "partOfDomain": false,
+  "domain": "WORKGROUP",
+  "memory": 8589934592,
+  "pcSystemType": 1
+ },
+ "join": {
+  "AzureAdJoined": false,
+  "EnterpriseJoined": false,
+  "DomainJoined": false
+ },
+ "mdm": {
+  "providers": []
+ },
+ "user": {
+  "name": "DAUSE-PC\\user",
+  "elevated": false,
+  "adminMember": true
+ },
+ "cpus": [
+  {
+   "name": "Intel Celeron",
+   "cores": 4,
+   "threads": 4
+  }
+ ],
+ "gpus": [
+  {
+   "name": "Microsoft Hyper-V Video",
+   "vendor": "Microsoft",
+   "driver": "10.0.22621.1",
+   "pnp": "VMBUS\\"
+  },
+  {
+   "name": "Microsoft Remote Display Adapter",
+   "vendor": "Microsoft",
+   "driver": "10.0",
+   "pnp": "SWD"
+  }
+ ],
+ "battery": {
+  "present": false,
+  "onBattery": false
+ },
+ "events": [],
+ "firewall": [
+  {
+   "name": "RemoteDesktop-UserMode-In-UDP",
+   "display": "Remote Desktop - User Mode (UDP-In)",
+   "enabled": true,
+   "action": "Allow",
+   "profile": "Any"
+  }
+ ],
+ "practiceRoot": false,
+ "values": [
+  {
+   "id": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\bEnumerateHWBeforeSW",
+   "exists": false
+  },
+  {
+   "id": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\AVCHardwareEncodePreferred",
+   "exists": false
+  },
+  {
+   "id": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\AVC444ModePreferred",
+   "exists": false
+  },
+  {
+   "id": "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server\\WinStations\\DWMFRAMEINTERVAL",
+   "exists": false
+  },
+  {
+   "id": "HKLM\\System\\CurrentControlSet\\Control\\Terminal Server\\AllowReverseConnectGraphicsCaps",
+   "exists": false
+  },
+  {
+   "id": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\HEVCModePreferred",
+   "exists": false
+  },
+  {
+   "id": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\SelectTransport",
+   "exists": true,
+   "kind": "DWord",
+   "data": 1
+  },
+  {
+   "id": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\MaxCompressionLevel",
+   "exists": false
+  },
+  {
+   "id": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\ImageQuality",
+   "exists": false
+  },
+  {
+   "id": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\GraphicsProfile",
+   "exists": false
+  },
+  {
+   "id": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\VisualExperiencePolicy",
+   "exists": false
+  },
+  {
+   "id": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\VGOptimization_CaptureFrameRate",
+   "exists": false
+  },
+  {
+   "id": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\VGOptimization_CompressionRatio",
+   "exists": false
+  },
+  {
+   "id": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\fEnableVirtualizedGraphics",
+   "exists": false
+  },
+  {
+   "id": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\fEnableWddmDriver",
+   "exists": false
+  },
+  {
+   "id": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\HEVCHardwareEncodePreferred",
+   "exists": false
+  },
+  {
+   "id": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\Client\\fClientDisableUDP",
+   "exists": false
+  },
+  {
+   "id": "HKLM\\System\\CurrentControlSet\\Control\\Terminal Server\\fDenyTSConnections",
+   "exists": true,
+   "kind": "DWord",
+   "data": 0
+  },
+  {
+   "id": "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server\\WinStations\\RDP-Tcp\\PortNumber",
+   "exists": true,
+   "kind": "DWord",
+   "data": 3389
+  },
+  {
+   "id": "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\EnableLUA",
+   "exists": true,
+   "kind": "DWord",
+   "data": 1
+  },
+  {
+   "id": "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\ConsentPromptBehaviorAdmin",
+   "exists": true,
+   "kind": "DWord",
+   "data": 5
+  },
+  {
+   "id": "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\PromptOnSecureDesktop",
+   "exists": true,
+   "kind": "DWord",
+   "data": 1
+  }
+ ],
+ "errors": []
+}

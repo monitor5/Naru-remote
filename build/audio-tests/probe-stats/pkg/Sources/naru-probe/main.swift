@@ -17,7 +17,7 @@
 // --suppress-at S: suppress output S seconds after start (and resume 2 s later), to see
 // frames stop and restart.
 //
-// Multi-monitor (naru_monitors.c; build/handoff/multimon.md):
+// Multi-monitor (naru_monitors.c; docs/handoff/multimon.md):
 //   --monitors SPEC          initial layout (naru_session_set_monitors). SPEC = monitors joined
 //                            by ';', each WxH@X,Y with '*' after it for the primary and an
 //                            optional ':scale' (desktop scale %, device scale follows), e.g.

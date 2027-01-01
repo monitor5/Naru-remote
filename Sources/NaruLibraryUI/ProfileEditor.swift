@@ -1,5 +1,5 @@
 import AppKit
-import NaruModel
+import NaruCore
 import SwiftUI
 import VideoToolbox
 

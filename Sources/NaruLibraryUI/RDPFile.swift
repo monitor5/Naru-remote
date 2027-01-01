@@ -1,5 +1,5 @@
 import Foundation
-import NaruModel
+import NaruCore
 
 /// Reads and writes Microsoft `.rdp` files (`key:type:value` lines).
 enum RDPFile {
@@ -281,7 +281,12 @@ enum RDPFile {
                 extras.append(option("/shell-dir:", shellDirectory))
             }
         }
-        if let remoteAppProgram, !remoteAppProgram.isEmpty, remoteAppMode != false {
+        // `/app:` and `/kerberos:` take comma-separated sub-options: a comma in a value from the
+        // file would add sub-options of its own (e.g. `pkcs11-module:<library>`), so such a value
+        // is refused.
+        if let remoteAppProgram, !remoteAppProgram.isEmpty, remoteAppMode != false, remoteAppProgram.contains(",") {
+            remarks.append(L10n.importRemarkUnsafeValue("remoteapplicationprogram"))
+        } else if let remoteAppProgram, !remoteAppProgram.isEmpty, remoteAppMode != false {
             var value = "program:" + remoteAppProgram
             if let remoteAppName, !remoteAppName.isEmpty, !remoteAppName.contains(",") {
                 value += ",name:" + remoteAppName
@@ -294,7 +299,9 @@ enum RDPFile {
         if let loadBalanceInfo, !loadBalanceInfo.isEmpty {
             extras.append(option("/load-balance-info:", loadBalanceInfo))
         }
-        if let kdcProxy, !kdcProxy.isEmpty {
+        if let kdcProxy, kdcProxy.contains(",") {
+            remarks.append(L10n.importRemarkUnsafeValue("kdcproxyname"))
+        } else if let kdcProxy, !kdcProxy.isEmpty {
             extras.append(option("/kerberos:kdc-url:", kdcProxy))
         }
         if !extras.isEmpty {

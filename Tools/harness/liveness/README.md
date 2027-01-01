@@ -1,0 +1,1 @@
+Link-liveness fault scenarios against a local heartbeat shadow server (`build-server.sh` → build/liveness/srv-build, `server.sh PORT`, then `batch*.sh`/`input-e2e.sh`; long, manual, outputs in build/liveness/); see docs/handoff/liveness.md.

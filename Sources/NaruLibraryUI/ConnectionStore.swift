@@ -1,6 +1,6 @@
 import Combine
 import Foundation
-import NaruModel
+import NaruCore
 
 /// The saved connections. One JSON file, written atomically a moment after each change.
 @MainActor

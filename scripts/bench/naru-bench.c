@@ -1,7 +1,7 @@
 /*
  * naru-bench — measuring client for the Naru test bench (scripts/test-gfx-server.sh).
  *
- * Built by scripts/run-bench.sh against Sources/NaruRDP (the app's own FreeRDP facade) and the
+ * Built by scripts/run-bench.sh against Sources/NaruEngine (the app's own FreeRDP facade) and the
  * app's FreeRDP.xcframework, so it exercises exactly the engine the app ships.
  *
  *   naru-bench [--seconds N] [--warmup S] [--size WxH] [--resize WxH] [--resize-at S]

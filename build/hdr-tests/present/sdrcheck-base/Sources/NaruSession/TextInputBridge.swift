@@ -1,1 +1,1 @@
-../../../../../../Sources/NaruSession/TextInputBridge.swift
+../../../../../../Sources/NaruSession/Input/TextInputBridge.swift

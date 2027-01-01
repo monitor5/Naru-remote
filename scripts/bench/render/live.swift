@@ -1,4 +1,4 @@
-// Live client bench: Naru's engine (NaruRDP facade + staged FreeRDP) feeding the app's
+// Live client bench: Naru's engine (NaruEngine facade + staged FreeRDP) feeding the app's
 // MetalRenderer exactly as RDPSession does (desktop_resized -> setFramebuffer, frame_updated ->
 // upload on the protocol thread), presented by an NSView.displayLink at the screen's maximum
 // rate (MetalDesktopView.tick). Measures what reaches the screen, end to end.
@@ -6,7 +6,7 @@
 //   livebench SECONDS SCREEN(fast|main) -- /v:127.0.0.1:PORT [FreeRDP options]
 import AppKit
 import Metal
-import NaruRDP
+import NaruEngine
 import QuartzCore
 
 let argv = CommandLine.arguments
