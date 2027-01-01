@@ -9,7 +9,9 @@ public enum LinkPolicy {
     public static let fastBandwidthKbps = 25_000
     public static let slowRttMs = 150
     public static let fastRttMs = 80
-    public static let slowDecodeMs = 12.0
+    /// A 60 Hz frame is 16.7 ms; upload and the rest of the frame need ~2 of them. (4K AVC444
+    /// decodes in ~11 ms on an M1 Max, patch 0017.)
+    public static let slowDecodeMs = 14.0
     public static let fastDecodeMs = 8.0
     /// Decode time only means something while frames are flowing.
     public static let decodeMinFps = 20.0

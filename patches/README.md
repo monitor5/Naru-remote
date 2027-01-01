@@ -285,3 +285,17 @@ refused), `dav1d_flush()` after a failed temporal unit, no encoder YUV planes al
 (41 MB per 4K surface). Verification (codec-verification.md, AV1): ASan/UBSan harness
 `build/codec-tests/av1/` (quality 4:2:0/4:4:4 incl. odd sizes, 11000 fuzzed temporal units, oversize
 sequence header), end-to-end against a local shadow server built with libaom, M1 Max decode times.
+
+## 0017-avc444-pipelined-decode.patch (client engine, on top of 0001 + 0004 + 0011 + 0015)
+
+4K decode cost. 60 Hz leaves 16.7 ms per frame; 4K AVC444v2 took 15-21 ms (p50) in the decoder thread.
+- `h264_metal.m`: rectangles that overlap are found through a 64x64 cell index instead of comparing all pairs
+  (2040 tiles at 4K: ~40 % of the decoder thread). Same batches, same output.
+- `h264.c`, `h264_videotoolbox.m`: the second AVC444 view is submitted to VideoToolbox while the first is in work
+  (`aheadData`), each into its own output. Not done when it carries parameter sets, needs another session or an
+  IDR is due: those take the previous path. An unused ahead picture is waited for and dropped.
+
+Verification (M1 Max): 54 decbench combinations (AVC420/444v1/444v2, 1080p/1440p/4K, 3 rectangle layouts, GPU/CPU)
+bit-identical to the previous engine; truncated / corrupt first, second and both views under ASan+UBSan and TSan
+clean, with the same failure and recovery counts as before. 4K AVC444v2 wall p50/p95 ms: full frame 15.1/21.1 ->
+10.6/13.0, 64x64 tiles 20.6/21.7 -> 11.1/12.5.

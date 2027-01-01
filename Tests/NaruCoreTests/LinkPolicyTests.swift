@@ -30,7 +30,8 @@ final class LinkPolicyTests: XCTestCase {
         XCTAssertTrue(LinkPolicy.isSlowLink(bandwidthKbps: 0, rttMs: 151))
         XCTAssertFalse(LinkPolicy.isSlowLink(bandwidthKbps: 0, rttMs: 150))
         XCTAssertFalse(LinkPolicy.isFastLink(bandwidthKbps: 0, rttMs: 80))
-        XCTAssertTrue(LinkPolicy.isSlowDecode(fps: 60, decodeMs: 12.1))
+        XCTAssertTrue(LinkPolicy.isSlowDecode(fps: 60, decodeMs: 14.1))
+        XCTAssertFalse(LinkPolicy.isSlowDecode(fps: 60, decodeMs: 11.2)) // 4K AVC444, M1 Max
         XCTAssertFalse(LinkPolicy.isSlowDecode(fps: 5, decodeMs: 40))
         XCTAssertEqual(LinkPolicy.grade(rttMs: 90, bandwidthKbps: 0, fps: 60, decodeMs: 3), .fair)
         XCTAssertEqual(LinkPolicy.grade(rttMs: 10, bandwidthKbps: 15_000, fps: 60, decodeMs: 3), .fair)

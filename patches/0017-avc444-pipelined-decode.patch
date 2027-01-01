@@ -1,0 +1,487 @@
+Naru: 4K decode cost: linear rectangle overlap test, AVC444 second view submitted early.
+Base: FreeRDP 3.34.2 + 0001-0016. Naru-Scope: engine
+See patches/README.md.
+
+diff --git a/libfreerdp/codec/h264.c b/libfreerdp/codec/h264.c
+--- a/libfreerdp/codec/h264.c
++++ b/libfreerdp/codec/h264.c
+@@ -1045,6 +1045,9 @@
+ 		{
+ 			BOOL lumaDone = FALSE;
+ 			BOOL chromaDone = FALSE;
++			/* Naru 0017: lets the decoder start on the second view while the first is in work */
++			h264->aheadData = pAuxSrcData;
++			h264->aheadSize = AuxSrcSize;
+ 			if (!avc444_process_rects(h264, pSrcData, SrcSize, pDstData, DstFormat, nDstStep,
+ 			                          nDstWidth, nDstHeight, regionRects, numRegionRects,
+ 			                          AVC444_LUMA, FALSE, &lumaDone))
+@@ -1060,6 +1063,8 @@
+ 				status = -1;
+ 			else
+ 				status = 0;
++			h264->aheadData = nullptr;
++			h264->aheadSize = 0;
+ 		}
+ 		break;
+ 
+diff --git a/libfreerdp/codec/h264.h b/libfreerdp/codec/h264.h
+--- a/libfreerdp/codec/h264.h
++++ b/libfreerdp/codec/h264.h
+@@ -114,6 +114,10 @@
+ 		               *   (Y, Cb, Cr) instead of 4:2:0 */
+ 		void* metal;  /**< Naru: GPU post-decode state (h264_metal.m), decoder contexts only;
+ 		               *   NULL when the CPU does it */
++		const BYTE* aheadData; /**< Naru 0017: the picture the caller decodes next (the second
++		                        *   AVC444 view). The subsystem may start on it early; it must
++		                        *   stay valid until that Decompress call. NULL: none */
++		UINT32 aheadSize;
+ 		void* image;  /**< Naru: the subsystem's current decoded picture (CVPixelBufferRef for
+ 		               *   VideoToolbox, borrowed; NULL if none), valid like pYUVData */
+ 
+diff --git a/libfreerdp/codec/h264_metal.m b/libfreerdp/codec/h264_metal.m
+--- a/libfreerdp/codec/h264_metal.m	2026-12-31 09:21:21
++++ b/libfreerdp/codec/h264_metal.m	2026-12-31 09:21:21
+@@ -739,6 +739,113 @@
+ 	return rc;
+ }
+ 
++/* Naru 0017: finds rectangles that overlap without comparing all pairs. A server's 64x64 tile
++ * grid is 2040 rectangles at 4K; the pairwise test took ~40 % of the decoder thread there. Every
++ * added rectangle is listed in the 64x64 cells it covers, newest first; only rectangles sharing
++ * a cell are compared. Few rectangles, or very large ones that would fill many cells, keep the
++ * pairwise test (heads == NULL). The answers are the same. */
++#define INDEX_SHIFT 6
++#define INDEX_MIN_RECTS 32
++typedef struct
++{
++	const METAL_AREA* areas;
++	uint32_t cols;
++	int32_t* heads; /* per cell: newest node, -1 none */
++	struct
++	{
++		uint32_t area;
++		int32_t next;
++	}* nodes;
++	int32_t used;
++} METAL_INDEX;
++
++static BOOL area_empty(const METAL_AREA* a)
++{
++	return (a->left >= a->right) || (a->top >= a->bottom);
++}
++
++static void index_init(METAL_INDEX* ix, const METAL_AREA* areas, UINT32 count)
++{
++	memset(ix, 0, sizeof(*ix));
++	ix->areas = areas;
++	if (count < INDEX_MIN_RECTS)
++		return;
++	uint32_t right = 0, bottom = 0;
++	uint64_t nodes = 0;
++	for (UINT32 x = 0; x < count; x++)
++	{
++		const METAL_AREA* a = &areas[x];
++		if (area_empty(a))
++			continue;
++		right = MAX(right, a->right);
++		bottom = MAX(bottom, a->bottom);
++		nodes += (uint64_t)(((a->right - 1) >> INDEX_SHIFT) - (a->left >> INDEX_SHIFT) + 1) *
++		         (((a->bottom - 1) >> INDEX_SHIFT) - (a->top >> INDEX_SHIFT) + 1);
++	}
++	if ((nodes == 0) || (nodes > 16ull * count + 4096))
++		return;
++	ix->cols = (right >> INDEX_SHIFT) + 1;
++	const size_t cells = (size_t)ix->cols * ((bottom >> INDEX_SHIFT) + 1);
++	ix->heads = malloc(cells * sizeof(*ix->heads));
++	ix->nodes = malloc((size_t)nodes * sizeof(*ix->nodes));
++	if (!ix->heads || !ix->nodes)
++	{
++		free(ix->heads);
++		free(ix->nodes);
++		ix->heads = NULL;
++		ix->nodes = NULL;
++		return;
++	}
++	memset(ix->heads, 0xFF, cells * sizeof(*ix->heads));
++}
++
++static void index_free(METAL_INDEX* ix)
++{
++	free(ix->heads);
++	free(ix->nodes);
++}
++
++static void index_add(METAL_INDEX* ix, uint32_t i)
++{
++	const METAL_AREA* a = &ix->areas[i];
++	if (!ix->heads || area_empty(a))
++		return;
++	for (uint32_t cy = a->top >> INDEX_SHIFT; cy <= (a->bottom - 1) >> INDEX_SHIFT; cy++)
++		for (uint32_t cx = a->left >> INDEX_SHIFT; cx <= (a->right - 1) >> INDEX_SHIFT; cx++)
++		{
++			int32_t* head = &ix->heads[(size_t)cy * ix->cols + cx];
++			ix->nodes[ix->used].area = i;
++			ix->nodes[ix->used].next = *head;
++			*head = ix->used++;
++		}
++}
++
++/* Whether area i overlaps one of the areas from..to-1, all of which have been added. */
++static BOOL index_hits(const METAL_INDEX* ix, uint32_t i, uint32_t from, uint32_t to)
++{
++	const METAL_AREA* a = &ix->areas[i];
++	if (area_empty(a))
++		return FALSE;
++	if (!ix->heads)
++	{
++		for (uint32_t y = from; y < to; y++)
++		{
++			if (!area_empty(&ix->areas[y]) && areas_intersect(a, &ix->areas[y]))
++				return TRUE;
++		}
++		return FALSE;
++	}
++	for (uint32_t cy = a->top >> INDEX_SHIFT; cy <= (a->bottom - 1) >> INDEX_SHIFT; cy++)
++		for (uint32_t cx = a->left >> INDEX_SHIFT; cx <= (a->right - 1) >> INDEX_SHIFT; cx++)
++			for (int32_t n = ix->heads[(size_t)cy * ix->cols + cx]; n >= 0; n = ix->nodes[n].next)
++			{
++				const uint32_t y = ix->nodes[n].area;
++				if ((y >= from) && (y < to) && areas_intersect(a, &ix->areas[y]))
++					return TRUE;
++			}
++	return FALSE;
++}
++
+ /* Runs the kernels of one pass over the rectangles. The CPU primitives process rectangles one
+  * after another and may write a column / row past an odd-sized rectangle; rectangles whose write
+  * areas do not touch are independent, so consecutive such rectangles share one dispatch per
+@@ -765,19 +872,22 @@
+ 		}
+ 		areas[x] = a;
+ 	}
++	METAL_INDEX index;
++	index_init(&index, areas, count);
+ 	BOOL rc = TRUE;
+ 	UINT32 start = 0;
+ 	for (UINT32 x = 0; (x <= count) && rc; x++)
+ 	{
+-		BOOL split = (x == count);
+-		for (UINT32 y = start; !split && (y < x); y++)
+-			split = areas_intersect(&areas[x], &areas[y]);
++		const BOOL split = (x == count) || index_hits(&index, x, start, x);
++		if (x < count)
++			index_add(&index, x);
+ 		if (!split || (x == start))
+ 			continue;
+ 		for (size_t k = 0; (k < nk) && rc; k++)
+ 			rc = metal_dispatch_batch(m, kernels[k], p, &rects[start], x - start);
+ 		start = x;
+ 	}
++	index_free(&index);
+ 	free(areas);
+ 	return rc;
+ }
+@@ -861,19 +971,31 @@
+ 	RECTANGLE_16* todo = (count <= ARRAYSIZE(stackRects)) ? stackRects : calloc(count, sizeof(*todo));
+ 	if (!todo)
+ 		return FALSE;
++	METAL_AREA* areas = calloc(MAX(count, 1), sizeof(METAL_AREA));
++	BYTE* skip = calloc(MAX(count, 1), 1);
++	if (!areas || !skip)
++	{
++		free(areas);
++		free(skip);
++		if (todo != stackRects)
++			free(todo);
++		return FALSE;
++	}
++	for (UINT32 x = 0; x < count; x++)
++		areas[x] = (METAL_AREA){ rects[x].left, rects[x].top, rects[x].right, rects[x].bottom };
++	METAL_INDEX index;
++	index_init(&index, areas, count);
++	for (UINT32 x = count; x-- > 0;)
++	{
++		skip[x] = index_hits(&index, x, x + 1, count) ? 1 : 0;
++		index_add(&index, x);
++	}
++	index_free(&index);
++	free(areas);
+ 	UINT32 n = 0;
+ 	for (UINT32 x = 0; x < count; x++)
+ 	{
+-		BOOL skip = FALSE;
+-		for (UINT32 y = x + 1; y < count; y++)
+-		{
+-			if (rectangles_intersects(&rects[x], &rects[y]))
+-			{
+-				skip = TRUE;
+-				break;
+-			}
+-		}
+-		if (skip)
++		if (skip[x])
+ 			continue;
+ 		RECTANGLE_16 r = rects[x];
+ 		if (r.top > height)
+@@ -884,6 +1006,7 @@
+ 			continue;
+ 		todo[n++] = r;
+ 	}
++	free(skip);
+ 	const size_t kernels[] = { kernel };
+ 	const BOOL rc = metal_run(m, kernels, 1, p, todo, n);
+ 	if (todo != stackRects)
+diff --git a/libfreerdp/codec/h264_videotoolbox.m b/libfreerdp/codec/h264_videotoolbox.m
+--- a/libfreerdp/codec/h264_videotoolbox.m	2026-12-31 09:21:21
++++ b/libfreerdp/codec/h264_videotoolbox.m	2026-12-31 09:21:21
+@@ -66,6 +66,14 @@
+ 
+ typedef struct
+ {
++	CVPixelBufferRef image;
++	OSStatus status;
++	UINT32 count;
++	dispatch_semaphore_t done; /* signalled by the output callback */
++} H264_VT_OUTPUT;
++
++typedef struct
++{
+ 	VTDecompressionSessionRef session;
+ 	CMVideoFormatDescriptionRef format;
+ 	CVPixelBufferRef image;
+@@ -80,6 +88,10 @@
+ 	H264_VT_PARAMETER_SET vps[HEVC_MAX_VPS];
+ 	BYTE *chroma[2]; /* HEVC 4:4:4: the Cb and Cr planes, VideoToolbox interleaves them */
+ 	size_t chromaSize;
++	/* Naru 0017: the picture submitted ahead of its Decompress call (second AVC444 view) */
++	H264_VT_OUTPUT ahead;
++	const BYTE *aheadData; /* identifies it; NULL: none */
++	UINT32 aheadSize;
+ } H264_CONTEXT_VIDEOTOOLBOX;
+ 
+ typedef struct
+@@ -92,12 +104,6 @@
+ 	UINT32 zeros;
+ } H264_VT_BITS;
+ 
+-typedef struct
+-{
+-	CVPixelBufferRef image;
+-	OSStatus status;
+-	UINT32 count;
+-} H264_VT_OUTPUT;
+ 
+ WINPR_ATTR_MALLOC(free, 1)
+ static char *osstatus2str(OSStatus status)
+@@ -459,6 +465,15 @@
+ 	h264->YUVHeight = 0;
+ }
+ 
++static void videotoolbox_output_clear(H264_VT_OUTPUT *output)
++{
++	if (output->image)
++		CVPixelBufferRelease(output->image);
++	if (output->done)
++		dispatch_release(output->done);
++	memset(output, 0, sizeof(*output));
++}
++
+ static void videotoolbox_destroy_session(H264_CONTEXT *h264)
+ {
+ 	WINPR_ASSERT(h264);
+@@ -468,10 +483,15 @@
+ 
+ 	if (sys->session)
+ 	{
++		/* an ahead picture may still be in work: its callback writes into sys */
++		if (sys->aheadData)
++			(void)VTDecompressionSessionWaitForAsynchronousFrames(sys->session);
+ 		VTDecompressionSessionInvalidate(sys->session);
+ 		CFRelease(sys->session);
+ 		sys->session = nullptr;
+ 	}
++	videotoolbox_output_clear(&sys->ahead);
++	sys->aheadData = nullptr;
+ 	if (sys->format)
+ 	{
+ 		CFRelease(sys->format);
+@@ -496,6 +516,7 @@
+ 			CVPixelBufferRelease(output->image);
+ 		output->image = CVPixelBufferRetain(image);
+ 	}
++	dispatch_semaphore_signal(output->done);
+ }
+ 
+ WINPR_ATTR_NODISCARD
+@@ -923,25 +944,23 @@
+ 	return TRUE;
+ }
+ 
++/* Parses one access unit and hands it to the decoder without waiting; *output is filled when
++ * output->done is signalled. 1: submitted, 0: nothing to decode (or, with ahead, left for the
++ * regular call: anything that would change parameter sets or the session), -1: error. */
+ WINPR_ATTR_NODISCARD
+-static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
+-                                   const BYTE *WINPR_RESTRICT data, UINT32 size)
++static int videotoolbox_submit(H264_CONTEXT *WINPR_RESTRICT h264, const BYTE *WINPR_RESTRICT data,
++                               UINT32 size, H264_VT_OUTPUT *output, BOOL ahead)
+ {
+-	WINPR_ASSERT(h264);
+-	WINPR_ASSERT(data || (size == 0));
+-
+ 	H264_CONTEXT_VIDEOTOOLBOX *sys = h264->pSystemData;
+ 	WINPR_ASSERT(sys);
+ 
+ 	CMBlockBufferRef block = nullptr;
+ 	CMSampleBufferRef sample = nullptr;
+-	H264_VT_OUTPUT output = { 0 };
+ 	int result = -1;
+ 	size_t sampleSize = 0;
+ 	size_t offset = 0;
+ 	UINT32 ppsId = UINT32_MAX;
+ 	BOOL idr = FALSE;
+-	videotoolbox_release_image(h264);
+ 	if (size == 0)
+ 		return 0;
+ 	while (offset < size)
+@@ -953,6 +972,8 @@
+ 		const H264_VT_NAL type = videotoolbox_nal_class(sys, nal, length);
+ 		if (type == H264_VT_NAL_PARAMETER)
+ 		{
++			if (ahead)
++				return 0;
+ 			if (!videotoolbox_save_parameter(sys, nal, length))
+ 				goto fail;
+ 			continue;
+@@ -987,9 +1008,11 @@
+ 	/* Parameter sets may arrive separately from the first picture (MS-RDPEVOR). */
+ 	if (ppsId == UINT32_MAX)
+ 		return 0;
++	if (ahead && (!sys->session || sys->parametersChanged || (sys->ppsId != ppsId)))
++		return 0;
+ 	if (!videotoolbox_ensure_session(h264, ppsId))
+ 		goto fail;
+-	if (sys->needsIdr && !idr)
++	if (!ahead && sys->needsIdr && !idr)
+ 	{
+ 		WLog_Print(h264->log, WLOG_WARN, "VideoToolbox %s decoder requires %s",
+ 		           videotoolbox_codec_name(sys),
+@@ -1029,20 +1052,93 @@
+ 	                                   &sampleSize, &sample);
+ 	if (status != noErr)
+ 		goto fail;
+-	/* Neither asynchronous nor temporal processing is enabled: the callback completes
+-	 * before this returns. AVC444 feeds main/auxiliary pictures through the SAME session,
+-	 * and FreeRDP must consume each output before submitting the following subframe. */
+-	status = VTDecompressionSessionDecodeFrame(sys->session, sample, 0, &output, nullptr);
+-	if ((status != noErr) || (output.status != noErr) || (output.count != 1) || !output.image)
++	/* Asynchronous, no temporal processing: pictures come out in decode order, each into its
++	 * own output. AVC444 feeds main and auxiliary pictures through the SAME session. */
++	output->done = dispatch_semaphore_create(0);
++	if (!output->done)
++		goto fail;
++	status = VTDecompressionSessionDecodeFrame(
++	    sys->session, sample, kVTDecodeFrame_EnableAsynchronousDecompression, output, nullptr);
++	if (status != noErr)
+ 	{
+-		char *str1 = osstatus2str(status);
+-		char *str2 = osstatus2str(output.status);
+-		WLog_Print(h264->log, WLOG_WARN, "VideoToolbox %s decode failed: %s / %s, outputs=%" PRIu32,
+-		           videotoolbox_codec_name(sys), str1, str2, output.count);
+-		free(str1);
+-		free(str2);
++		/* the callback may or may not run for it: make sure it is not running any more */
++		(void)VTDecompressionSessionWaitForAsynchronousFrames(sys->session);
++		char *str = osstatus2str(status);
++		WLog_Print(h264->log, WLOG_WARN, "VideoToolbox %s decode failed: %s",
++		           videotoolbox_codec_name(sys), str);
++		free(str);
+ 		goto fail;
+ 	}
++	result = 1;
++fail:
++	if (sample)
++		CFRelease(sample);
++	if (block)
++		CFRelease(block);
++	return result;
++}
++
++WINPR_ATTR_NODISCARD
++static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
++                                   const BYTE *WINPR_RESTRICT data, UINT32 size)
++{
++	WINPR_ASSERT(h264);
++	WINPR_ASSERT(data || (size == 0));
++
++	H264_CONTEXT_VIDEOTOOLBOX *sys = h264->pSystemData;
++	WINPR_ASSERT(sys);
++
++	H264_VT_OUTPUT output = { 0 };
++	int result = -1;
++	videotoolbox_release_image(h264);
++
++	if (sys->aheadData)
++	{
++		/* submitted during the previous call */
++		const BOOL mine = (sys->aheadData == data) && (sys->aheadSize == size);
++		dispatch_semaphore_wait(sys->ahead.done, DISPATCH_TIME_FOREVER);
++		output = sys->ahead;
++		memset(&sys->ahead, 0, sizeof(sys->ahead));
++		sys->aheadData = nullptr;
++		if (!mine)
++		{
++			/* the caller gave up on it; it was decoded, so later pictures may refer to it */
++			const BOOL ok = (output.status == noErr) && output.image;
++			videotoolbox_output_clear(&output);
++			if (!ok)
++				videotoolbox_destroy_session(h264);
++		}
++	}
++	if (!output.done)
++	{
++		const int rc = videotoolbox_submit(h264, data, size, &output, FALSE);
++		if (rc == 0)
++			return 0;
++		if (rc < 0)
++			goto fail;
++		/* only while the stream is running: after an error an IDR has to come first */
++		if (h264->aheadData && (h264->aheadData != data) && !sys->needsIdr)
++		{
++			const int next =
++			    videotoolbox_submit(h264, h264->aheadData, h264->aheadSize, &sys->ahead, TRUE);
++			if (next > 0)
++			{
++				sys->aheadData = h264->aheadData;
++				sys->aheadSize = h264->aheadSize;
++			}
++			else
++				videotoolbox_output_clear(&sys->ahead); /* the regular call reports it */
++		}
++		dispatch_semaphore_wait(output.done, DISPATCH_TIME_FOREVER);
++	}
++	if ((output.status != noErr) || (output.count != 1) || !output.image)
++	{
++		char *str = osstatus2str(output.status);
++		WLog_Print(h264->log, WLOG_WARN, "VideoToolbox %s decode failed: %s, outputs=%" PRIu32,
++		           videotoolbox_codec_name(sys), str, output.count);
++		free(str);
++		goto fail;
++	}
+ 	sys->image = output.image;
+ 	output.image = nullptr;
+ 	if (!videotoolbox_map_image(h264))
+@@ -1050,12 +1146,7 @@
+ 	sys->needsIdr = FALSE;
+ 	result = 1;
+ fail:
+-	if (output.image)
+-		CVPixelBufferRelease(output.image);
+-	if (sample)
+-		CFRelease(sample);
+-	if (block)
+-		CFRelease(block);
++	videotoolbox_output_clear(&output);
+ 	if (result < 0)
+ 	{
+ 		/* A skipped/dropped reference picture makes subsequent P pictures unsafe. Keep

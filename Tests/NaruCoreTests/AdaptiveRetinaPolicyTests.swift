@@ -74,6 +74,33 @@ final class AdaptiveRetinaPolicyTests: XCTestCase {
         XCTAssertTrue(q.demoted)
     }
 
+    /// A decoder that is too slow at 2x and fine at 1x (4K AVC444, measured 20.6 / 6.1 ms) must
+    /// not switch the desktop back and forth every minute (it was 19 switches in 10 minutes).
+    func testFailedReturnsBackOff() {
+        var p = AdaptiveRetinaPolicy()
+        var switches: [Double] = []
+        for i in 1...300 {
+            let t = Double(i) * 2
+            let q = LinkSample(rttMs: 2, bandwidthKbps: 0, fps: 45, decodeMs: p.demoted ? 6.1 : 20.6)
+            if p.tick(q, now: t) != nil { switches.append(t) }
+        }
+        XCTAssertEqual(switches, [6, 66, 72, 312, 318])
+        XCTAssertEqual(p.dwell, 960)
+    }
+
+    /// 2x that held for a while: the next trouble is a new event, back to the short wait.
+    func testLastingReturnResetsBackoff() {
+        var p = AdaptiveRetinaPolicy()
+        var t = 0.0
+        func run(_ q: LinkSample, until demoted: Bool) { while p.demoted != demoted { t += 2; _ = p.tick(q, now: t) } }
+        run(Self.badDecode, until: true); run(Self.good, until: false); run(Self.badDecode, until: true)
+        XCTAssertEqual(p.dwell, 240)
+        run(Self.good, until: false)
+        for _ in 0..<60 { t += 2; _ = p.tick(Self.good, now: t) }
+        run(Self.bad, until: true)
+        XCTAssertEqual(p.dwell, 60)
+    }
+
     func testReset() {
         var p = AdaptiveRetinaPolicy()
         for i in 1...3 { _ = p.tick(Self.bad, now: Double(i)) }
